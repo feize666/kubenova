@@ -152,7 +152,10 @@ jobs:
           trap 'kill "$ui_server_pid" 2>/dev/null || true' EXIT
           node --input-type=module -e 'for(let attempt=0;attempt<60;attempt++){try{const response=await fetch("http://127.0.0.1:3000/login");if(response.ok)process.exit(0);}catch{}await new Promise(resolve=>setTimeout(resolve,500));}throw new Error("Built frontend did not become ready");'
           node scripts/detail-relations-integration.mjs
-          node scripts/list-entry-matrix.mjs
+          if ! node scripts/list-entry-matrix.mjs > "$RUNNER_TEMP/list-entry-matrix.log" 2>&1; then
+            node --input-type=module -e 'import{readFileSync}from"node:fs";const lines=readFileSync(process.argv[1],"utf8").trim().split(/\r?\n/).slice(-100);for(const line of lines)console.log(`::error title=List entry browser regression detail::${line.replace(/%/g,"%25").replace(/\r/g,"%0D").replace(/\n/g,"%0A")}`)' "$RUNNER_TEMP/list-entry-matrix.log"
+            exit 1
+          fi
           RESOURCE_ENTRY_QA_KINDS=Deployment,Service,Namespace,IngressClass,ResourceQuota,LimitRange,HorizontalPodAutoscaler node scripts/resource-create-entry-matrix.mjs
           RESOURCE_ENTRY_QA_KINDS=VerticalPodAutoscaler,GatewayClass,Gateway,HTTPRoute node scripts/resource-create-entry-matrix.mjs
           node scripts/gateway-vpa-create-entry.mjs

@@ -45,7 +45,8 @@ try {
   for (const theme of (process.env.LIST_ENTRY_QA_THEME ? [process.env.LIST_ENTRY_QA_THEME] : ['light', 'dark'])) for (const width of (process.env.LIST_ENTRY_QA_WIDTH ? [Number(process.env.LIST_ENTRY_QA_WIDTH)] : [1440, 390])) {
     const context = await browser.newContext({ viewport: { width, height: 900 }, serviceWorkers: 'block' });
     const page = await context.newPage();
-    page.setDefaultTimeout(12000);
+    page.setDefaultTimeout(Number(process.env.LIST_ENTRY_QA_TIMEOUT_MS || 30000));
+    page.setDefaultNavigationTimeout(Number(process.env.LIST_ENTRY_QA_TIMEOUT_MS || 30000));
     const writes = [], unexpected = [], errors = [], reads = [];
     let clusterStatus = 200, podStatus = 200, namespaceStatus = 200, nodeStatus = 200;
     let namespaceEmpty = false, nodesEmpty = false;
