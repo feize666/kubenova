@@ -90,8 +90,17 @@ try {
         assert.equal(params.get('clusterId'), clusterId, `${kind} entry must inherit the workspace cluster`);
         assert.equal(params.get('mode'), mode);
         assert.equal(params.get('returnTo'), new URL(before).pathname + new URL(before).search);
-        await page.getByRole('tab', { name: mode === 'yaml' ? 'YAML' : '表单', exact: true }).waitFor();
-        assert.equal(await page.getByRole('tab', { name: mode === 'yaml' ? 'YAML' : '表单', exact: true }).getAttribute('aria-selected'), 'true');
+        const activeTab = mode === 'yaml' ? 'YAML' : '表单';
+        try {
+          // Hydration can replace the tab node after it first becomes visible.
+          // Observe visibility and selection atomically instead of retaining a
+          // locator across that replacement window.
+          await page.waitForFunction(label => Array.from(document.querySelectorAll('[role="tab"]')).some(element =>
+            element.textContent?.trim() === label && element.getAttribute('aria-selected') === 'true'
+          ), activeTab);
+        } catch (error) {
+          throw new Error(`${kind}/${mode}/${theme}/${width}: active editor tab ${activeTab} was not stable: ${await page.locator('body').innerText()}`, { cause: error });
+        }
         if (mode === 'form') {
           await page.getByRole('textbox', { name: '资源名称', exact: true }).waitFor();
           assert.ok(await page.getByRole('tab', { name: '表单', exact: true }).isEnabled(), `${kind} schema must allow the actual form`);
