@@ -2,13 +2,14 @@ import { getManifestValue, setManifestValue, type ResourceManifest } from "@/lib
 
 export type WorkloadPath = (string | number)[];
 export type WorkloadObject = Record<string, unknown>;
+const EMPTY_WORKLOAD_LIST: unknown[] = [];
 
 export function workloadObject(value: unknown): WorkloadObject {
   return value && typeof value === "object" && !Array.isArray(value) ? value as WorkloadObject : {};
 }
 
 export function workloadList(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
+  return Array.isArray(value) ? value : EMPTY_WORKLOAD_LIST;
 }
 
 export function workloadPodPath(kind: string): WorkloadPath {

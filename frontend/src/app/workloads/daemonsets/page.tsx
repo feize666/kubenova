@@ -37,10 +37,10 @@ import type {
   HeadlampTableFilters,
 } from "@/lib/table";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/components/auth-context";
 import { ClusterSelect } from "@/components/cluster-select";
-import { useClusterWorkspaceHref, useOptionalClusterWorkspace } from "@/components/cluster-workspace-context";
+import { useOptionalClusterWorkspace } from "@/components/cluster-workspace-context";
 import { ResourceTable } from "@/components/resource-table";
 import { createTablePreferencesClient } from "@/lib/api/table-preferences";
 import {
@@ -68,14 +68,11 @@ import {
   buildWorkloadSafeEditPatch,
   createWorkload,
   deleteWorkload,
-  formatWorkloadKeyValueText,
   getWorkloadsByKind,
-  getWorkloadPrimaryImage,
   patchWorkloadById,
   type WorkloadListItem,
 } from "@/lib/api/workloads";
 import {
-  type ResourceDetailRequest,
   type ResourceIdentity,
 } from "@/lib/api/resources";
 import { getClusters } from "@/lib/api/clusters";
@@ -329,9 +326,7 @@ function buildDaemonSetSpec(
 export default function DaemonSetsPage() {
   const openEditor = useResourceEditorNavigation();
   const workspace = useOptionalClusterWorkspace();
-  const createWorkloadHref = useClusterWorkspaceHref("/workloads/create?kind=DaemonSet");
   const { message } = App.useApp();
-  const router = useRouter();
   const searchParams = useSearchParams();
   const {
     clusterId: initialClusterId,
@@ -580,20 +575,6 @@ export default function DaemonSetsPage() {
       kind: urlKind || "DaemonSet",
       name: item.name,
     };
-  };
-
-  const openEditModal = (item: WorkloadListItem) => {
-    setEditingItem(item);
-    form.resetFields();
-    form.setFieldsValue({
-      name: item.name,
-      namespace: item.namespace,
-      clusterId: item.clusterId,
-      image: getWorkloadPrimaryImage(item, "DaemonSet"),
-      labelsText: formatWorkloadKeyValueText(item.labels),
-      annotationsText: formatWorkloadKeyValueText(item.annotations),
-    });
-    setModalOpen(true);
   };
 
   const actionMutation = useMutation({
@@ -933,7 +914,7 @@ export default function DaemonSetsPage() {
                 resetPage();
               }}
               toolbarExtra={scopeFilterControl}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建DaemonSet" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" aria-label="使用 YAML 创建DaemonSet" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建DaemonSet" editorKind="DaemonSet" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="DaemonSet" editorMode="yaml" aria-label="使用 YAML 创建DaemonSet" /></>}
               sort={{ sortBy, sortOrder }}
               columns={columns}
               onResourceNavigate={(request) => setDetailTarget(request)}

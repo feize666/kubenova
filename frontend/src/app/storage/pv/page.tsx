@@ -48,7 +48,7 @@ import {
   type CreateStorageResourcePayload,
   type StorageResource,
 } from "@/lib/api/storage";
-import { applyResourceYaml, type ResourceDetailRequest, type ResourceIdentity } from "@/lib/api/resources";
+import { applyResourceYaml, type ResourceIdentity } from "@/lib/api/resources";
 import { getClusters } from "@/lib/api/clusters";
 import { createTablePreferencesClient } from "@/lib/api/table-preferences";
 import { ResourceClusterNamespaceFilters } from "@/components/resource-cluster-namespace-filters";
@@ -591,7 +591,7 @@ export default function PvPage() {
           <div className="workload-workbench__table-zone">
             <ResourceTable<StorageResource>
               queryState={listQuery}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建PV" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" aria-label="使用 YAML 创建PV" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建PV" editorKind="PersistentVolume" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="PersistentVolume" editorMode="yaml" aria-label="使用 YAML 创建PV" /></>}
               rowKey="id"
               columns={columns}
               onResourceNavigate={(request) => setDetailTarget(request)}

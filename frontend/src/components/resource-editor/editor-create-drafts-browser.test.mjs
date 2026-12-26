@@ -8,7 +8,7 @@ const origin = 'http://editor-create-drafts.test';
 const workloadYaml = 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: fixture-web\n  namespace: fixture-ns\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      app: fixture-web\n  template:\n    metadata:\n      labels:\n        app: fixture-web\n    spec:\n      containers:\n        - name: web\n          image: nginx:fixture\n';
 const configYaml = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: fixture-config\n  namespace: fixture-ns\ndata:\n  note: fixture-note\n';
 
-async function openEditor({kind = 'Deployment', yaml = workloadYaml, readOnly = false} = {}) {
+async function openEditor({kind = 'Deployment', yaml = workloadYaml, readOnly = false, viewport = {width: 1280, height: 800}, namespacePolicies} = {}) {
   const bundle = await build({
     stdin: {
       contents: `import React from 'react';import {createRoot} from 'react-dom/client';
@@ -29,20 +29,23 @@ async function openEditor({kind = 'Deployment', yaml = workloadYaml, readOnly = 
     bundle: true, write: false, format: 'iife', jsx: 'automatic', outfile: 'tmp/editor-create-drafts-test.js',
   });
   const browser = await chromium.launch({headless: true, channel: process.env.YAML_EDITOR_BROWSER_CHANNEL || 'chrome'});
-  const page = await browser.newPage();
+  const page = await browser.newPage({viewport});
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const network = {posts: [], unexpected: []};
   await page.route(`${origin}/**`, async route => {
     const request = route.request();
-    if (request.resourceType() === 'document') return route.fulfill({contentType: 'text/html', body: '<div id="root"></div><script>window.navigations=[];window.closeCount=0</script>'});
+    if (request.resourceType() === 'document') return route.fulfill({contentType: 'text/html', body: '<style>body{margin:0}.fixture-shell{display:flex;box-sizing:border-box;width:100%;min-width:0;padding:16px}@media(max-width:760px){.fixture-shell{padding:12px}}</style><div id="root" class="fixture-shell"></div><script>window.navigations=[];window.closeCount=0</script>'});
     const path = new URL(request.url()).pathname;
     if (request.method() === 'POST' && path === '/api/resources/editor/submit') {
       const body = request.postDataJSON();
       network.posts.push(body);
       const manifest = load(body.yaml);
       return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({dryRun: body.dryRun, items: [{apiVersion: manifest.apiVersion, kind: manifest.kind, name: manifest.metadata.name, namespace: manifest.metadata.namespace, resourceVersion: 'fixture-version', message: 'fixture-only'}], total: 1, message: 'Fixture created'})});
+    }
+    if (request.method() === 'GET' && path === '/api/resources/editor/namespace-policies') {
+      return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({clusterId: 'fixture-cluster', namespace: 'fixture-ns', limitRanges: [], quotas: [], timestamp: new Date(0).toISOString(), ...namespacePolicies})});
     }
     network.unexpected.push(`${request.method()} ${path}`);
     return route.fulfill({status: 500, contentType: 'application/json', body: '{"message":"Unexpected external request blocked"}'});
@@ -84,15 +87,17 @@ test('invalid native map row survives mode switches until explicitly removed', a
   const fixture = await openEditor({kind: 'ConfigMap', yaml: configYaml});
   const {page, network} = fixture;
   try {
-    const labels = page.locator('.ant-form-item').filter({has: page.getByText('资源标签', {exact: true})});
-    await labels.getByRole('button', {name: '新增键值', exact: true}).click();
-    await page.getByRole('textbox', {name: '标签 键名', exact: true}).fill('__proto__');
+    await page.getByText('添加标签', {exact: true}).click();
+    await page.getByRole('textbox', {name: '标签 Key', exact: true}).last().fill('__proto__');
+    assert.equal(await page.locator('[data-resource-editor-pending="true"]').count() > 0, true, 'invalid map row must expose a pending marker');
+    assert.equal(await page.locator('[data-resource-editor-pending="true"]:not(.ant-form-item):not(.ant-form-item-row):not(.ant-alert)').count() > 0, true, 'invalid map row must be discoverable by the editor guard');
     await page.getByRole('tab', {name: 'YAML', exact: true}).click();
+    assert.equal(await page.getByRole('tab', {name: '表单', exact: true}).getAttribute('aria-selected'), 'true', 'mode switch should be blocked while a map row is invalid');
     await page.getByRole('button', {name: '校验并预览', exact: true}).click();
     assert.equal(network.posts.length, 0, 'invalid map row must not be discarded by changing modes');
     await page.getByRole('tab', {name: '表单', exact: true}).click();
-    assert.equal(await page.getByRole('textbox', {name: '标签 键名', exact: true}).inputValue(), '__proto__');
-    await page.getByRole('button', {name: '删除 标签 __proto__', exact: true}).click();
+    assert.equal(await page.getByRole('textbox', {name: '标签 Key', exact: true}).last().inputValue(), '__proto__');
+    await page.getByRole('button', {name: '删除标签 __proto__', exact: true}).click();
     await page.getByRole('button', {name: '校验并预览', exact: true}).click();
     await page.getByRole('button', {name: '确认创建', exact: true}).waitFor();
     assert.deepEqual(load(network.posts[0].yaml).data, {note: 'fixture-note'});
@@ -103,11 +108,11 @@ test('importing YAML cannot silently replace an unapplied form buffer', async ()
   const fixture = await openEditor({kind:'ConfigMap',yaml:configYaml});
   const {page,network} = fixture;
   try {
-    await page.locator('.ant-form-item').filter({has:page.getByText('资源标签',{exact:true})}).getByRole('button',{name:'新增键值',exact:true}).click();
-    await page.getByRole('textbox',{name:'标签 键名',exact:true}).fill('__proto__');
+    await page.getByText('添加标签',{exact:true}).click();
+    await page.getByRole('textbox',{name:'标签 Key',exact:true}).last().fill('__proto__');
     await page.locator('input[type="file"][accept=".yml,.yaml,.json"]').setInputFiles({name:'replacement.yaml',mimeType:'application/yaml',buffer:Buffer.from(configYaml.replace('fixture-config','replacement-config'))});
     assert.equal(await page.getByRole('tab',{name:'表单',exact:true}).getAttribute('aria-selected'),'true','import must not replace or unmount pending form input');
-    assert.equal(await page.getByRole('textbox',{name:'标签 键名',exact:true}).inputValue(),'__proto__');
+    assert.equal(await page.getByRole('textbox',{name:'标签 Key',exact:true}).last().inputValue(),'__proto__');
     assert.equal(await page.getByRole('textbox',{name:'资源名称',exact:true}).inputValue(),'fixture-config');
     assert.equal(network.posts.length,0);
   } finally {await fixture.close();}
@@ -136,13 +141,13 @@ test('pending-only native map edits require confirmation before canceling an emb
   const fixture = await openEditor({kind: 'ConfigMap', yaml: configYaml});
   const {page} = fixture;
   try {
-    await page.locator('.ant-form-item').filter({has: page.getByText('资源标签', {exact: true})}).getByRole('button', {name: '新增键值', exact: true}).click();
+    await page.getByText('添加标签', {exact: true}).click();
     assert.equal(await page.evaluate(() => {const event = new Event('beforeunload', {cancelable: true}); window.dispatchEvent(event); return event.defaultPrevented;}), true, 'pending-only edits must protect a browser refresh too');
     await page.getByRole('button', {name: /^取\s*消$/}).click();
     assert.equal(await page.evaluate(() => window.closeCount), 0, 'unapplied input alone is an unsaved edit');
     const dialog = page.getByRole('dialog', {name: '离开资源编辑器？'});
     await dialog.getByRole('button', {name: '继续编辑', exact: true}).click();
-    assert.equal(await page.getByRole('textbox', {name: '标签 键名', exact: true}).count(), 1);
+    assert.equal(await page.getByRole('textbox', {name: '标签 Key', exact: true}).count(), 1);
     await page.getByRole('button', {name: /^取\s*消$/}).click();
     await dialog.getByRole('button', {name: '离开编辑器', exact: true}).click();
     assert.equal(await page.evaluate(() => window.closeCount), 1);
@@ -184,6 +189,18 @@ test('workload wizard checks required fields even when jumping directly to advan
   } finally {await fixture.close();}
 });
 
+test('known LimitRange violations block advancing from container resource requirements', async () => {
+  const fixture = await openEditor({namespacePolicies: {limitRanges: [{metadata: {name: 'fixture-range'}, spec: {limits: [{type: 'Container', min: {cpu: '200m'}}]}}]}});
+  const {page, network} = fixture;
+  try {
+    await page.getByRole('button', {name: '下一步', exact: true}).click();
+    await page.getByRole('textbox', {name: 'cpu requests', exact: true}).fill('100m');
+    await page.getByRole('button', {name: '下一步', exact: true}).click();
+    assert.equal(await page.getByRole('textbox', {name: '高级亲和性', exact: true}).count(), 0, 'a known namespace policy violation must block step progression');
+    assert.equal(network.posts.length, 0, 'policy checks must remain local/read-only');
+  } finally {await fixture.close();}
+});
+
 test('form and YAML edit the same create draft and both submissions use its exact validated payload', async () => {
   const fixture = await openEditor({kind: 'ConfigMap', yaml: configYaml});
   const {page, network} = fixture;
@@ -194,7 +211,7 @@ test('form and YAML edit the same create draft and both submissions use its exac
     assert.equal(load(text).metadata.name, 'fixture-renamed');
     await page.getByRole('textbox', {name: '资源 YAML', exact: true}).fill(text.replace('fixture-note', 'fixture-yaml-note'));
     await page.getByRole('tab', {name: '表单', exact: true}).click();
-    assert.equal(await page.getByRole('textbox', {name: '文本配置 note 值', exact: true}).inputValue(), 'fixture-yaml-note');
+    assert.equal(await page.getByRole('textbox', {name: '文本配置 Value', exact: true}).first().inputValue(), 'fixture-yaml-note');
     await page.getByRole('button', {name: '校验并预览', exact: true}).click();
     const saved = page.waitForResponse(response => new URL(response.url()).pathname === '/api/resources/editor/submit');
     await page.getByRole('button', {name: '确认创建', exact: true}).click();
@@ -207,6 +224,34 @@ test('form and YAML edit the same create draft and both submissions use its exac
     assert.equal(network.posts[0].yaml, network.posts[1].yaml);
     assert.deepEqual(load(network.posts[1].yaml), {apiVersion: 'v1', kind: 'ConfigMap', metadata: {name: 'fixture-renamed', namespace: 'fixture-ns'}, data: {note: 'fixture-yaml-note'}});
   } finally {await fixture.close();}
+});
+
+test('resource create form and action footer fit desktop and mobile viewports without horizontal overflow', async () => {
+  for (const viewport of [{width: 1280, height: 800}, {width: 390, height: 844}]) {
+    const fixture = await openEditor({kind: 'ConfigMap', yaml: configYaml, viewport});
+    const {page, network} = fixture;
+    try {
+      await page.getByRole('textbox', {name: '资源名称', exact: true}).waitFor();
+      const geometry = await page.evaluate(() => {
+        const editor = document.querySelector('[class*="document"]');
+        const footer = document.querySelector('[class*="footer"]');
+        const form = document.querySelector('.ant-form-vertical');
+        return {
+          viewportWidth: window.innerWidth,
+          documentWidth: editor?.getBoundingClientRect().width,
+          footerWidth: footer?.getBoundingClientRect().width,
+          formWidth: form?.getBoundingClientRect().width,
+          documentScrollWidth: document.documentElement.scrollWidth,
+        };
+      });
+      assert.ok(geometry.documentWidth <= geometry.viewportWidth, JSON.stringify(geometry));
+      assert.ok(geometry.footerWidth <= geometry.viewportWidth, JSON.stringify(geometry));
+      assert.ok(geometry.formWidth <= geometry.viewportWidth, JSON.stringify(geometry));
+      assert.ok(geometry.documentScrollWidth <= geometry.viewportWidth, JSON.stringify(geometry));
+      assert.equal(await page.getByRole('button', {name: '校验并预览', exact: true}).isVisible(), true);
+      assert.equal(network.posts.length, 0, 'layout verification must not submit resources');
+    } finally {await fixture.close();}
+  }
 });
 
 test('missing native required fields do not prevent switching to YAML to complete the draft', async () => {

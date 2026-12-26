@@ -31,9 +31,9 @@ import type {
   HeadlampTableFilters,
 } from "@/lib/table";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/components/auth-context";
-import { useClusterWorkspaceHref, useOptionalClusterWorkspace } from "@/components/cluster-workspace-context";
+import { useOptionalClusterWorkspace } from "@/components/cluster-workspace-context";
 import { ResourceTable } from "@/components/resource-table";
 import { createTablePreferencesClient } from "@/lib/api/table-preferences";
 import {
@@ -60,9 +60,7 @@ import {
   buildWorkloadSafeEditPatch,
   disableWorkload,
   enableWorkload,
-  formatWorkloadKeyValueText,
   getWorkloads,
-  getWorkloadPrimaryImage,
   patchWorkloadById,
   type WorkloadItem,
   type WorkloadSafeEditValues,
@@ -71,7 +69,6 @@ import {
   type WorkloadStatus,
 } from "@/lib/api/workloads";
 import {
-  type ResourceDetailRequest,
   type ResourceIdentity,
 } from "@/lib/api/resources";
 import { getClusters } from "@/lib/api/clusters";
@@ -242,9 +239,7 @@ function extractScaleSnapshot(item: WorkloadItem): {
 export default function DeploymentsPage() {
   const openEditor = useResourceEditorNavigation();
   const { message } = App.useApp();
-  const router = useRouter();
   const workspace = useOptionalClusterWorkspace();
-  const createWorkloadHref = useClusterWorkspaceHref("/workloads/create?kind=Deployment");
   const searchParams = useSearchParams();
   const {
     clusterId: initialClusterId,
@@ -714,11 +709,6 @@ export default function DeploymentsPage() {
     };
   };
 
-  // CRUD handlers
-  const openAddModal = () => {
-    router.push(createWorkloadHref);
-  };
-
   const handleDelete = async (row: DeploymentRow) => {
     try {
       await 执行动作(row, "delete");
@@ -734,31 +724,6 @@ export default function DeploymentsPage() {
   const openScaleModal = (row: DeploymentRow) => {
     set扩缩容行(row);
     set目标副本(row.副本数);
-  };
-
-  const openEditModal = (row: DeploymentRow) => {
-    const item = sourceItems.find((candidate) => {
-      if (row.id && candidate.id) {
-        return candidate.id === row.id;
-      }
-      return (
-        candidate.name === row.原始名称 &&
-        candidate.clusterId === row.集群 &&
-        candidate.namespace === row.名称空间
-      );
-    });
-    if (!item?.id) {
-      void message.warning("缺少资源 ID，无法打开结构化编辑");
-      return;
-    }
-    setEditTarget(item);
-    editForm.resetFields();
-    editForm.setFieldsValue({
-      replicas: row.副本数,
-      image: getWorkloadPrimaryImage(item, "Deployment"),
-      labelsText: formatWorkloadKeyValueText(item.labels),
-      annotationsText: formatWorkloadKeyValueText(item.annotations),
-    });
   };
 
   const closeEditModal = () => {
@@ -1161,7 +1126,7 @@ export default function DeploymentsPage() {
                 resetPage();
               }}
               toolbarExtra={scopeFilterControl}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建Deployment" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" aria-label="使用 YAML 创建Deployment" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建Deployment" editorKind="Deployment" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="Deployment" editorMode="yaml" aria-label="使用 YAML 创建Deployment" /></>}
               sort={{ sortBy, sortOrder }}
               columns={antd列}
               onResourceNavigate={(request) => setDetailTarget(request)}

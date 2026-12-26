@@ -25,10 +25,16 @@ import { useOptionalClusterWorkspace } from "@/components/cluster-workspace-cont
 import { OpsCommandPreview, OpsConfirmModal, OpsFilterChip, OpsFormSection, OpsPageHeader, OpsSurface } from "@/components/ops";
 import { ResourceCreateMethodTabs, type ResourceCreateMode } from "@/components/resource-create-method-tabs";
 import { getClusters } from "@/lib/api/clusters";
+import { getNamespaces } from "@/lib/api/namespaces";
 import { getStorageResources } from "@/lib/api/storage";
 import { ApiError } from "@/lib/api/client";
 import { EditorDocument } from "@/components/resource-editor/resource-editor-page";
-import { parseResourceDocuments } from "@/lib/resource-editor";
+import type { KeyValueMap } from "@/components/resource-editor/metadata-key-value-editor";
+import { createResourceDraft, getManifestValue, parseResourceDocuments, serializeResourceDocuments, setManifestValue, type ResourceManifest } from "@/lib/resource-editor";
+import { WorkloadResourceForm } from "@/components/resource-editor/workload-resource-form";
+import { workloadPodPath } from "@/components/resource-editor/workload-fields";
+import { syncWorkloadIdentity, workloadCreateStepForField } from "@/components/resource-editor/workload-create-model";
+import { validateWorkloadStep } from "@/components/resource-editor/workload-step-validation";
 import {
   renderWorkloadWorkspaceYaml,
   validateWorkloadWorkspace,
@@ -41,40 +47,22 @@ import editorStyles from "@/components/resource-editor/resource-editor-page.modu
 
 type SupportedKind = "Pod" | "Deployment" | "StatefulSet" | "ReplicaSet" | "DaemonSet";
 
-interface InitContainerFormItem {
-  name?: string;
-  image?: string;
-  command?: string;
-  args?: string;
-}
-
 interface WorkspaceFormValues {
   clusterId: string;
   namespace: string;
   kind: SupportedKind;
   name: string;
   replicas?: number;
-  containerName?: string;
-  image: string;
-  command?: string;
-  args?: string;
-  scheduling?: {
-    nodeSelector?: string;
-    tolerations?: string;
-    affinity?: string;
-  };
-  probes?: {
-    liveness?: ProbeFormItem;
-    readiness?: ProbeFormItem;
-    startup?: ProbeFormItem;
+  metadata?: {
+    labels?: KeyValueMap;
+    annotations?: KeyValueMap;
   };
   mountPvc?: boolean;
   pvcMount?: {
-    storageSourceType?: "PVC" | "PV" | "SC";
+    storageSourceType?: "PVC" | "PV";
     useExistingPvc?: boolean;
     existingPvcName?: string;
     existingPvName?: string;
-    existingStorageClassName?: string;
     newPvcName?: string;
     newPvcCapacity?: string;
     newPvcStorageClass?: string;
@@ -104,30 +92,7 @@ interface WorkspaceFormValues {
     serviceName?: string;
     servicePort?: number;
   };
-  initContainers?: InitContainerFormItem[];
 }
-
-interface ProbeFormItem {
-  enabled?: boolean;
-  type?: "httpGet" | "tcpSocket" | "exec";
-  path?: string;
-  port?: number;
-  scheme?: "HTTP" | "HTTPS";
-  command?: string;
-  initialDelaySeconds?: number;
-  periodSeconds?: number;
-  timeoutSeconds?: number;
-  successThreshold?: number;
-  failureThreshold?: number;
-}
-
-const KIND_OPTIONS: Array<{ label: string; value: SupportedKind }> = [
-  { label: "Pod", value: "Pod" },
-  { label: "Deployment", value: "Deployment" },
-  { label: "StatefulSet", value: "StatefulSet" },
-  { label: "ReplicaSet", value: "ReplicaSet" },
-  { label: "DaemonSet", value: "DaemonSet" },
-];
 
 const TARGET_ROUTE_MAP: Record<SupportedKind, string> = {
   Pod: "/workloads/pods",
@@ -139,10 +104,7 @@ const TARGET_ROUTE_MAP: Record<SupportedKind, string> = {
 
 const WORKSPACE_STEPS = [
   "基础信息",
-  "镜像配置",
-  "存储配置",
-  "网络配置",
-  "初始化容器",
+  "容器配置",
   "高级选项",
   "预览提交",
 ];
@@ -151,10 +113,10 @@ const STEP_INDEX: Record<NonNullable<WorkloadWorkspaceValidationIssue["step"]>, 
   basic: 0,
   image: 1,
   storage: 2,
-  network: 3,
-  init: 4,
-  advanced: 5,
-  submit: 6,
+  network: 2,
+  init: 1,
+  advanced: 2,
+  submit: 3,
 };
 
 function normalizeKind(input: string | null): SupportedKind {
@@ -166,253 +128,25 @@ function normalizeKind(input: string | null): SupportedKind {
   return "Pod";
 }
 
-function splitTokens(raw?: string): string[] | undefined {
-  const text = raw?.trim();
-  if (!text) return undefined;
-  const tokens = text.split(/\s+/).map((item) => item.trim()).filter(Boolean);
-  return tokens.length > 0 ? tokens : undefined;
-}
-
-function buildContainerSpec(
-  name: string,
-  image: string,
-  command?: string,
-  args?: string,
-  probes?: WorkspaceFormValues["probes"],
-): Record<string, unknown> {
-  const livenessProbe = buildProbeSpec(probes?.liveness);
-  const readinessProbe = buildProbeSpec(probes?.readiness);
-  const startupProbe = buildProbeSpec(probes?.startup);
+function buildWorkspaceFormPayload(
+  values: Partial<WorkspaceFormValues> | undefined,
+  manifest: ResourceManifest,
+  kind: SupportedKind,
+): WorkloadWorkspacePayload {
   return {
-    name,
-    image,
-    ...(splitTokens(command) ? { command: splitTokens(command) } : {}),
-    ...(splitTokens(args) ? { args: splitTokens(args) } : {}),
-    ...(livenessProbe ? { livenessProbe } : {}),
-    ...(readinessProbe ? { readinessProbe } : {}),
-    ...(startupProbe ? { startupProbe } : {}),
-  };
-}
-
-function parseNodeSelector(raw?: string): Record<string, string> | undefined {
-  const text = raw?.trim();
-  if (!text) return undefined;
-  const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
-  const out: Record<string, string> = {};
-  for (const line of lines) {
-    const idx = line.indexOf("=");
-    if (idx <= 0 || idx >= line.length - 1) return undefined;
-    const key = line.slice(0, idx).trim();
-    const value = line.slice(idx + 1).trim();
-    if (!key || !value) return undefined;
-    out[key] = value;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function parseJsonObject(raw?: string): Record<string, unknown> | undefined {
-  const text = raw?.trim();
-  if (!text) return undefined;
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function parseJsonArray(raw?: string): unknown[] | undefined {
-  const text = raw?.trim();
-  if (!text) return undefined;
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    return Array.isArray(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function isValidLabelSegment(value: string): boolean {
-  return /^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(value);
-}
-
-function validateNodeSelectorInput(value?: string): Promise<void> {
-  const text = value?.trim();
-  if (!text) return Promise.resolve();
-  const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
-  for (const line of lines) {
-    const idx = line.indexOf("=");
-    if (idx <= 0 || idx >= line.length - 1) {
-      return Promise.reject(new Error("每行必须是 key=value"));
-    }
-    const key = line.slice(0, idx).trim();
-    const val = line.slice(idx + 1).trim();
-    if (!key || !val) {
-      return Promise.reject(new Error("key/value 不能为空"));
-    }
-    const segments = key.split("/");
-    const label = segments[segments.length - 1];
-    if (!isValidLabelSegment(label)) {
-      return Promise.reject(new Error("key 不符合 Kubernetes label 规则"));
-    }
-  }
-  return Promise.resolve();
-}
-
-function validateJsonArrayInput(value?: string): Promise<void> {
-  const text = value?.trim();
-  if (!text) return Promise.resolve();
-  if (!parseJsonArray(text)) {
-    return Promise.reject(new Error("请输入合法 JSON 数组"));
-  }
-  return Promise.resolve();
-}
-
-function validateJsonObjectInput(value?: string): Promise<void> {
-  const text = value?.trim();
-  if (!text) return Promise.resolve();
-  if (!parseJsonObject(text)) {
-    return Promise.reject(new Error("请输入合法 JSON 对象"));
-  }
-  return Promise.resolve();
-}
-
-function validateProbeCommandInput(value?: string): Promise<void> {
-  if (splitTokens(value)) return Promise.resolve();
-  return Promise.reject(new Error("请输入有效命令（按空格分词）"));
-}
-
-function validateProbeHttpPathInput(value?: string): Promise<void> {
-  const text = value?.trim();
-  if (!text) return Promise.reject(new Error("请输入 Path"));
-  if (!text.startsWith("/")) return Promise.reject(new Error("HTTP Path 必须以 / 开头"));
-  return Promise.resolve();
-}
-
-function buildSchedulingSpec(
-  scheduling: WorkspaceFormValues["scheduling"] | undefined,
-): Record<string, unknown> {
-  if (!scheduling) return {};
-  const out: Record<string, unknown> = {};
-  const nodeSelector = parseNodeSelector(scheduling.nodeSelector);
-  if (nodeSelector) out.nodeSelector = nodeSelector;
-  const tolerations = parseJsonArray(scheduling.tolerations);
-  if (tolerations) out.tolerations = tolerations;
-  const affinity = parseJsonObject(scheduling.affinity);
-  if (affinity) out.affinity = affinity;
-  return out;
-}
-
-function buildProbeSpec(probe: ProbeFormItem | undefined): Record<string, unknown> | undefined {
-  if (!probe?.enabled) return undefined;
-  const common: Record<string, unknown> = {};
-  if (typeof probe.initialDelaySeconds === "number") common.initialDelaySeconds = probe.initialDelaySeconds;
-  if (typeof probe.periodSeconds === "number") common.periodSeconds = probe.periodSeconds;
-  if (typeof probe.timeoutSeconds === "number") common.timeoutSeconds = probe.timeoutSeconds;
-  if (typeof probe.successThreshold === "number") common.successThreshold = probe.successThreshold;
-  if (typeof probe.failureThreshold === "number") common.failureThreshold = probe.failureThreshold;
-  const type = probe.type ?? "httpGet";
-  if (type === "exec") {
-    const command = splitTokens(probe.command);
-    if (!command) return undefined;
-    return { exec: { command }, ...common };
-  }
-  if (typeof probe.port !== "number") return undefined;
-  if (type === "tcpSocket") return { tcpSocket: { port: probe.port }, ...common };
-  if (!probe.path?.trim()) return undefined;
-  return {
-    httpGet: {
-      path: probe.path.trim(),
-      port: probe.port,
-      scheme: probe.scheme === "HTTPS" ? "HTTPS" : "HTTP",
+    ...(values ?? {}),
+    clusterId: values?.clusterId,
+    namespace: manifest.metadata.namespace || values?.namespace,
+    kind,
+    name: manifest.metadata.name || values?.name,
+    replicas: typeof getManifestValue(manifest, ["spec", "replicas"]) === "number"
+      ? getManifestValue(manifest, ["spec", "replicas"]) as number
+      : values?.replicas,
+    workloadSpec: manifest.spec as Record<string, unknown>,
+    metadata: {
+      labels: manifest.metadata.labels as KeyValueMap | undefined,
+      annotations: manifest.metadata.annotations as KeyValueMap | undefined,
     },
-    ...common,
-  };
-}
-
-function buildWorkloadSpec(values: Partial<WorkspaceFormValues> | undefined): Record<string, unknown> | undefined {
-  const workloadName = values?.name?.trim();
-  const image = values?.image?.trim();
-  if (!workloadName || !image) return undefined;
-
-  const labels = { app: workloadName };
-  const mainContainer = buildContainerSpec(
-    values?.containerName?.trim() || "main",
-    image,
-    values?.command,
-    values?.args,
-    values?.probes,
-  );
-  const initContainers = (values?.initContainers ?? [])
-    .filter((item) => item.name?.trim() && item.image?.trim())
-    .map((item) =>
-      buildContainerSpec(item.name!.trim(), item.image!.trim(), item.command, item.args),
-    );
-
-  const volumeMounts: Array<Record<string, unknown>> = [];
-  const volumes: Array<Record<string, unknown>> = [];
-
-  if (values?.mountPvc && values?.pvcMount?.mountPath) {
-    const sourceType = values?.pvcMount?.storageSourceType ?? "PVC";
-    const claimName = values.pvcMount.useExistingPvc
-      ? sourceType === "PVC"
-        ? values?.pvcMount?.existingPvcName?.trim()
-        : values?.pvcMount?.newPvcName?.trim()
-      : values?.pvcMount?.newPvcName?.trim();
-    if (claimName) {
-      volumeMounts.push({
-        name: "workspace-pvc",
-        mountPath: values?.pvcMount?.mountPath?.trim(),
-      });
-      volumes.push({
-        name: "workspace-pvc",
-        persistentVolumeClaim: { claimName },
-      });
-    }
-  }
-
-  const schedulingPatch = buildSchedulingSpec(values?.scheduling);
-  const podSpec = {
-    containers: [
-      {
-        ...mainContainer,
-        ...(volumeMounts.length > 0 ? { volumeMounts } : {}),
-      },
-    ],
-    ...(initContainers.length > 0 ? { initContainers } : {}),
-    ...(volumes.length > 0 ? { volumes } : {}),
-    ...schedulingPatch,
-  };
-
-  if (values?.kind === "Pod") return podSpec;
-  if (values?.kind === "Deployment") {
-    return {
-      replicas: values?.replicas ?? 1,
-      selector: { matchLabels: labels },
-      template: { metadata: { labels }, spec: podSpec },
-    };
-  }
-  if (values?.kind === "StatefulSet") {
-    return {
-      replicas: values?.replicas ?? 1,
-      serviceName: workloadName,
-      selector: { matchLabels: labels },
-      template: { metadata: { labels }, spec: podSpec },
-    };
-  }
-  if (values?.kind === "ReplicaSet") {
-    return {
-      replicas: values?.replicas ?? 1,
-      selector: { matchLabels: labels },
-      template: { metadata: { labels }, spec: podSpec },
-    };
-  }
-  return {
-    selector: { matchLabels: labels },
-    template: { metadata: { labels }, spec: podSpec },
   };
 }
 
@@ -421,34 +155,6 @@ function toNamePath(field: string): Array<string | number> {
     .split(".")
     .filter(Boolean)
     .map((item) => (/^\d+$/.test(item) ? Number(item) : item));
-}
-
-function firstSegmentOfPath(path: Array<string | number>): string {
-  const first = path[0];
-  return typeof first === "number" ? String(first) : (first ?? "");
-}
-
-function mapFieldPathToStep(path: Array<string | number>): number {
-  const first = firstSegmentOfPath(path);
-  if (first === "clusterId" || first === "namespace" || first === "kind" || first === "name" || first === "replicas") {
-    return 0;
-  }
-  if (first === "containerName" || first === "image") {
-    return 1;
-  }
-  if (first === "mountPvc" || first === "pvcMount") {
-    return 2;
-  }
-  if (first === "createService" || first === "createIngress" || first === "networkMode" || first === "service" || first === "ingress" || first === "ingressRoute") {
-    return 3;
-  }
-  if (first === "initContainers") {
-    return 4;
-  }
-  if (first === "scheduling" || first === "probes") {
-    return 5;
-  }
-  return 6;
 }
 
 function flattenChangedValuePaths(
@@ -486,6 +192,8 @@ export default function WorkloadCreateWorkspacePage() {
   const [prepared,setPrepared] = useState<{yaml:string;clusterId:string;namespace:string;kind:string}|null>(null);
   const [createMode, setCreateMode] = useState<ResourceCreateMode>("form");
   const [createYaml, setCreateYaml] = useState("");
+  const [createYamlEdited, setCreateYamlEdited] = useState(false);
+  const [yamlImportNotice, setYamlImportNotice] = useState("");
   const [createYamlClusterId, setCreateYamlClusterId] = useState(workspace?.clusterId ?? "");
   const [createYamlNamespace, setCreateYamlNamespace] = useState("default");
   const [currentStep, setCurrentStep] = useState(0);
@@ -494,6 +202,7 @@ export default function WorkloadCreateWorkspacePage() {
   const [form] = Form.useForm<WorkspaceFormValues>();
 
   const initialKind = useMemo(() => normalizeKind(searchParams.get("kind")), [searchParams]);
+  const [workloadManifest, setWorkloadManifest] = useState<ResourceManifest>(() => createResourceDraft(initialKind, "default"));
 
   const clustersQuery = useQuery({
     queryKey: ["clusters", "all-for-workload-create-workspace", accessToken],
@@ -508,29 +217,67 @@ export default function WorkloadCreateWorkspacePage() {
   const clusterUnavailable = Boolean(clustersQuery.data?.selectableUnavailable);
 
   const watchOptions = useMemo(() => ({ form, preserve: true }), [form]);
-  const kind = Form.useWatch("kind", watchOptions) ?? initialKind;
+  const kind = initialKind;
   const previewValues = Form.useWatch([], watchOptions) as Partial<WorkspaceFormValues> | undefined;
   const clusterId = Form.useWatch("clusterId", watchOptions);
   const namespace = Form.useWatch("namespace", watchOptions);
   const mountPvc = Form.useWatch("mountPvc", watchOptions);
   const createService = Form.useWatch("createService", watchOptions);
   const createIngress = Form.useWatch("createIngress", watchOptions);
-  const networkMode = "ingress" as "ingress" | "ingressroute";
+  const networkMode = (Form.useWatch("networkMode", watchOptions) ?? "ingress") as "ingress" | "ingressroute";
   const useExistingPvc = Form.useWatch(["pvcMount", "useExistingPvc"], watchOptions);
-  const storageSourceType = (Form.useWatch(["pvcMount", "storageSourceType"], watchOptions) ?? "PVC") as "PVC" | "PV" | "SC";
+  const storageSourceType = (Form.useWatch(["pvcMount", "storageSourceType"], watchOptions) ?? "PVC") as "PVC" | "PV";
   const supportsReplicas = kind === "Deployment" || kind === "StatefulSet" || kind === "ReplicaSet";
-  const previewSpec = buildWorkloadSpec(previewValues);
+  const previewSpec = workloadManifest.spec as Record<string, unknown> | undefined;
+  const previewPodSpec = getManifestValue(workloadManifest, workloadPodPath(kind)) as Record<string, unknown> | undefined;
+  const previewContainers = Array.isArray(previewPodSpec?.containers)
+    ? previewPodSpec.containers as Array<Record<string, unknown>>
+    : [];
+  const previewMainImage = typeof previewContainers[0]?.image === "string" ? previewContainers[0].image : "";
+  const previewInitContainers = Array.isArray(previewPodSpec?.initContainers)
+    ? previewPodSpec.initContainers as Array<Record<string, unknown>>
+    : [];
+  const hasScheduling = Boolean(
+    (previewPodSpec?.nodeSelector && Object.keys(previewPodSpec.nodeSelector as object).length) ||
+    (Array.isArray(previewPodSpec?.tolerations) && previewPodSpec.tolerations.length) ||
+    (previewPodSpec?.affinity && Object.keys(previewPodSpec.affinity as object).length),
+  );
+  const hasProbes = [...previewContainers, ...previewInitContainers].some((container) =>
+    Boolean(container.livenessProbe || container.readinessProbe || container.startupProbe),
+  );
+  const hasResourceRequirements = [
+    ...previewContainers,
+    ...previewInitContainers,
+  ].some((container) => {
+    const resources = container.resources as { requests?: object; limits?: object } | undefined;
+    return Boolean(
+      (resources?.requests && Object.keys(resources.requests).length) ||
+      (resources?.limits && Object.keys(resources.limits).length),
+    );
+  }) || Boolean(previewPodSpec?.resources);
   const previewPayload = useMemo(
-    () => (previewValues ?? {}) as WorkloadWorkspacePayload,
-    [previewValues],
+    () => buildWorkspaceFormPayload(previewValues, workloadManifest, kind),
+    [previewValues, workloadManifest, kind],
   );
   const previewPayloadKey = useMemo(
     () => JSON.stringify(previewPayload),
     [previewPayload],
   );
 
+  const namespacesQuery = useQuery({
+    queryKey: ["namespaces", "workload-create", clusterId, accessToken],
+    queryFn: () => getNamespaces({ clusterId: clusterId || undefined, page: 1, pageSize: 500 }, accessToken),
+    enabled: Boolean(accessToken) && Boolean(clusterId),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const namespaceOptions = useMemo(
+    () => (namespacesQuery.data?.items ?? []).map((item) => ({ label: item.namespace, value: item.namespace })),
+    [namespacesQuery.data?.items],
+  );
+
   const pvcQuery = useQuery({
-    queryKey: ["storage", "workspace-pvc", "foreground", clusterId, namespace, accessToken],
+    queryKey: ["storage", "workspace-pvc", "cached", clusterId, namespace, accessToken],
     queryFn: () =>
       getStorageResources(
         {
@@ -538,40 +285,61 @@ export default function WorkloadCreateWorkspacePage() {
           clusterId: clusterId || undefined,
           namespace: namespace?.trim() || undefined,
           pageSize: 200,
-          sync: "foreground",
+          // The wizard should use the last readable snapshot and let the
+          // storage list refresh in the background. A transient kube-apiserver
+          // timeout must not turn an optional selector into a blocking 500.
+          sync: "false",
         },
         accessToken,
       ),
-    enabled: Boolean(accessToken) && Boolean(clusterId) && Boolean(namespace?.trim()),
+    enabled:
+      Boolean(accessToken) &&
+      Boolean(clusterId) &&
+      Boolean(namespace?.trim()) &&
+      Boolean(mountPvc) &&
+      Boolean(useExistingPvc) &&
+      storageSourceType === "PVC",
+    retry: false,
   });
 
   const storageClassQuery = useQuery({
-    queryKey: ["storage", "workspace-sc", "foreground", clusterId, accessToken],
+    queryKey: ["storage", "workspace-sc", "cached", clusterId, accessToken],
     queryFn: () =>
       getStorageResources(
         {
           kind: "SC",
           clusterId: clusterId || undefined,
           pageSize: 200,
-          sync: "foreground",
+          sync: "false",
         },
         accessToken,
       ),
-    enabled: Boolean(accessToken) && Boolean(clusterId),
+    enabled:
+      Boolean(accessToken) &&
+      Boolean(clusterId) &&
+      Boolean(mountPvc) &&
+      (!useExistingPvc || storageSourceType === "PV"),
+    retry: false,
   });
   const pvQuery = useQuery({
-    queryKey: ["storage", "workspace-pv", "foreground", clusterId, accessToken],
+    queryKey: ["storage", "workspace-pv", "cached", clusterId, accessToken],
     queryFn: () =>
       getStorageResources(
         {
           kind: "PV",
           clusterId: clusterId || undefined,
           pageSize: 200,
-          sync: "foreground",
+          sync: "false",
         },
         accessToken,
       ),
-    enabled: Boolean(accessToken) && Boolean(clusterId),
+    enabled:
+      Boolean(accessToken) &&
+      Boolean(clusterId) &&
+      Boolean(mountPvc) &&
+      Boolean(useExistingPvc) &&
+      storageSourceType === "PV",
+    retry: false,
   });
 
 
@@ -615,22 +383,20 @@ export default function WorkloadCreateWorkspacePage() {
     !(
       storageSourceType === "PVC"
         ? pvcQuery.isLoading || !namespace?.trim() || pvcOptions.length > 0
-        : storageSourceType === "PV"
-          ? pvQuery.isLoading || pvOptions.length > 0
-          : storageClassQuery.isLoading || (storageClassQuery.data?.items?.length ?? 0) > 0
+        : pvQuery.isLoading || pvOptions.length > 0
     );
   const storageQueryErrorMessage = useMemo(() => {
-    if (storageSourceType === "PVC" && pvcQuery.error instanceof Error) {
+    if (useExistingPvc && storageSourceType === "PVC" && pvcQuery.error instanceof Error) {
       return pvcQuery.error.message;
     }
-    if (storageSourceType === "PV" && pvQuery.error instanceof Error) {
+    if (useExistingPvc && storageSourceType === "PV" && pvQuery.error instanceof Error) {
       return pvQuery.error.message;
     }
-    if (storageSourceType === "SC" && storageClassQuery.error instanceof Error) {
+    if ((!useExistingPvc || storageSourceType === "PV") && storageClassQuery.error instanceof Error) {
       return storageClassQuery.error.message;
     }
     return null;
-  }, [storageSourceType, pvcQuery.error, pvQuery.error, storageClassQuery.error]);
+  }, [useExistingPvc, storageSourceType, pvcQuery.error, pvQuery.error, storageClassQuery.error]);
   const storageClassOptions = useMemo(
     () =>
       (storageClassQuery.data?.items ?? []).map((item) => ({
@@ -644,16 +410,14 @@ export default function WorkloadCreateWorkspacePage() {
     ? "请先在基础信息选择集群"
     : storageSourceType === "PVC" && !namespace?.trim()
       ? "请先在基础信息填写名称空间"
-      : storageSourceType === "PVC"
-        ? "选择已有 PVC"
-        : storageSourceType === "PV"
-          ? "选择已有 PV"
-          : "选择 StorageClass";
+        : storageSourceType === "PVC"
+          ? "选择已有 PVC"
+          : "选择已有 PV";
 
   const previewYamlQuery = useQuery({
     queryKey: ["workloads", "workspace", "render-yaml", accessToken, currentStep, previewPayloadKey],
     queryFn: () => renderWorkloadWorkspaceYaml(previewPayload, accessToken),
-    enabled: Boolean(accessToken) && currentStep === 6,
+    enabled: Boolean(accessToken) && currentStep === 3,
     retry: false,
   });
 
@@ -663,6 +427,22 @@ export default function WorkloadCreateWorkspacePage() {
     form.setFieldValue("clusterId", workspace.clusterId);
     setCreateYamlClusterId(workspace.clusterId);
   }, [form, workspace]);
+
+  useEffect(() => {
+    if (!clusterId || namespacesQuery.isLoading || namespacesQuery.error) return;
+    const available = namespacesQuery.data?.items.map((item) => item.namespace) ?? [];
+    if (available.includes(namespace ?? "")) return;
+    const nextNamespace = available.includes("default") ? "default" : available[0];
+    form.setFieldValue("namespace", nextNamespace);
+    if (nextNamespace) {
+      setWorkloadManifest((current) => syncWorkloadIdentity(current, current.metadata.name ?? "", nextNamespace));
+    }
+  }, [clusterId, form, namespace, namespacesQuery.data?.items, namespacesQuery.error, namespacesQuery.isLoading]);
+
+  useEffect(() => {
+    setWorkloadManifest((current) => current.kind === initialKind ? current : createResourceDraft(initialKind, namespace || "default"));
+    form.setFieldValue("kind", initialKind);
+  }, [form, initialKind, namespace]);
 
   useEffect(() => {
     if (typeof window === "undefined" || !isDirty) return;
@@ -686,36 +466,26 @@ export default function WorkloadCreateWorkspacePage() {
 
   const validateStep = async (step: number) => {
     if (step === 0) {
-      await form.validateFields(["clusterId", "namespace", "kind", "name", ...(supportsReplicas ? ["replicas"] : [])]);
+      await form.validateFields(["clusterId", "namespace", "name", ...(supportsReplicas ? ["replicas"] : [])]);
       return;
     }
     if (step === 1) {
-      await form.validateFields(["containerName", "image"]);
+      const errors = validateWorkloadStep(workloadManifest, 1);
+      if (errors.length) throw new Error(errors[0]);
       return;
     }
-    if (step === 2 && mountPvc) {
-      const fields: Array<string | string[]> = [["pvcMount", "mountPath"]];
-      if (useExistingPvc) {
-        if (storageSourceType === "PVC") {
-          fields.push(["pvcMount", "existingPvcName"]);
-        } else if (storageSourceType === "PV") {
-          fields.push(["pvcMount", "existingPvName"]);
-        } else {
-          fields.push(["pvcMount", "existingStorageClassName"]);
-        }
-      } else {
-        fields.push(["pvcMount", "newPvcName"]);
-      }
-      await form.validateFields(fields);
-      return;
-    }
-    if (step === 3) {
+    if (step === 2) {
       const fields: Array<string | string[]> = [];
+      if (mountPvc) {
+        fields.push(["pvcMount", "mountPath"]);
+        if (useExistingPvc) {
+          fields.push(storageSourceType === "PV" ? ["pvcMount", "existingPvName"] : ["pvcMount", "existingPvcName"]);
+        } else fields.push(["pvcMount", "newPvcName"]);
+      }
       if (createService) {
         fields.push(["service", "name"], ["service", "containerPort"], ["service", "servicePort"]);
       }
       if (createIngress) {
-        fields.push("networkMode");
         if (networkMode === "ingressroute") {
           fields.push(["ingressRoute", "name"], ["ingressRoute", "entryPoints"], ["ingressRoute", "match"]);
         } else {
@@ -725,40 +495,17 @@ export default function WorkloadCreateWorkspacePage() {
       if (fields.length > 0) {
         await form.validateFields(fields);
       }
-      return;
-    }
-    if (step === 5) {
-      const values = form.getFieldsValue(true) as Partial<WorkspaceFormValues>;
-      const fields: Array<string | string[]> = [];
-      (["liveness", "readiness", "startup"] as const).forEach((name) => {
-        const probe = values.probes?.[name];
-        if (!probe?.enabled) return;
-        const type = probe.type ?? "httpGet";
-        if (type === "httpGet") {
-          fields.push(["probes", name, "path"], ["probes", name, "port"]);
-        } else if (type === "tcpSocket") {
-          fields.push(["probes", name, "port"]);
-        } else {
-          fields.push(["probes", name, "command"]);
-        }
-      });
-      if (fields.length > 0) {
-        await form.validateFields(fields);
-      }
     }
   };
 
   const getPreviewRequiredFields = (): Array<string | string[]> => {
     const values = form.getFieldsValue(true) as Partial<WorkspaceFormValues>;
-    const needsReplicas = values.kind === "Deployment" || values.kind === "StatefulSet" || values.kind === "ReplicaSet";
+    const needsReplicas = kind === "Deployment" || kind === "StatefulSet" || kind === "ReplicaSet";
     const fields: Array<string | string[]> = [
       "clusterId",
       "namespace",
-      "kind",
       "name",
       ...(needsReplicas ? ["replicas"] : []),
-      "containerName",
-      "image",
     ];
 
     if (values.mountPvc) {
@@ -769,8 +516,6 @@ export default function WorkloadCreateWorkspacePage() {
           fields.push(["pvcMount", "existingPvcName"]);
         } else if (sourceType === "PV") {
           fields.push(["pvcMount", "existingPvName"]);
-        } else {
-          fields.push(["pvcMount", "existingStorageClassName"]);
         }
       } else {
         fields.push(["pvcMount", "newPvcName"]);
@@ -781,7 +526,6 @@ export default function WorkloadCreateWorkspacePage() {
       fields.push(["service", "name"], ["service", "containerPort"], ["service", "servicePort"]);
     }
     if (values.createIngress) {
-      fields.push("networkMode");
       const mode = values.networkMode ?? "ingress";
       if (mode === "ingressroute") {
         fields.push(["ingressRoute", "name"], ["ingressRoute", "entryPoints"], ["ingressRoute", "match"]);
@@ -789,19 +533,6 @@ export default function WorkloadCreateWorkspacePage() {
         fields.push(["ingress", "name"], ["ingress", "host"]);
       }
     }
-
-    (["liveness", "readiness", "startup"] as const).forEach((name) => {
-      const probe = values.probes?.[name];
-      if (!probe?.enabled) return;
-      const type = probe.type ?? "httpGet";
-      if (type === "httpGet") {
-        fields.push(["probes", name, "path"], ["probes", name, "port"]);
-      } else if (type === "tcpSocket") {
-        fields.push(["probes", name, "port"]);
-      } else {
-        fields.push(["probes", name, "command"]);
-      }
-    });
 
     return fields;
   };
@@ -818,7 +549,7 @@ export default function WorkloadCreateWorkspacePage() {
 
     const firstPath = fields.find((item) => Array.isArray(item?.name) && item.name.length > 0)?.name;
     if (!firstPath) return;
-    const targetStep = mapFieldPathToStep(firstPath);
+    const targetStep = workloadCreateStepForField(firstPath);
     setCurrentStep(targetStep);
     form.scrollToField(firstPath as never, { behavior: "smooth", block: "center" });
   };
@@ -839,6 +570,7 @@ export default function WorkloadCreateWorkspacePage() {
 
     try {
       if (targetStep === WORKSPACE_STEPS.length - 1) {
+        await validateStepsBefore(targetStep);
         await form.validateFields(getPreviewRequiredFields());
       } else {
         await validateStepsBefore(targetStep);
@@ -853,6 +585,7 @@ export default function WorkloadCreateWorkspacePage() {
     const targetStep = Math.min(currentStep + 1, WORKSPACE_STEPS.length - 1);
     try {
       if (targetStep === WORKSPACE_STEPS.length - 1) {
+        await validateStepsBefore(targetStep);
         await form.validateFields(getPreviewRequiredFields());
       } else {
         await validateStepsBefore(targetStep);
@@ -865,6 +598,46 @@ export default function WorkloadCreateWorkspacePage() {
   };
 
   const prevStep = () => setCurrentStep((prev) => Math.max(prev - 1, 0));
+
+  const switchCreateMode = (nextMode: ResourceCreateMode) => {
+    if (nextMode === createMode) return;
+    if (nextMode === "yaml") {
+      setCreateYamlClusterId(clusterId || workspace?.clusterId || "");
+      setCreateYamlNamespace(namespace || "default");
+      if (!createYamlEdited) setCreateYaml(serializeResourceDocuments([workloadManifest]));
+      setYamlImportNotice("");
+      setCreateMode("yaml");
+      return;
+    }
+
+    if (createYaml.trim()) {
+      try {
+        const documents = parseResourceDocuments(createYaml);
+        if (documents.length !== 1) {
+          setYamlImportNotice("YAML 草稿包含多个资源，已保留在 YAML 标签中；表单草稿未被覆盖。支持单个工作负载的 YAML 回填。");
+        } else if (documents[0].kind !== kind) {
+          setYamlImportNotice(`YAML 类型为 ${documents[0].kind}，当前表单类型为 ${kind}；两份草稿均已保留，未覆盖表单。`);
+        } else {
+          const imported = documents[0];
+          const importedReplicas = getManifestValue(imported, ["spec", "replicas"]);
+          setWorkloadManifest(imported);
+          form.setFieldsValue({
+            clusterId: workspace?.clusterId || createYamlClusterId || clusterId || "",
+            name: imported.metadata.name,
+            namespace: imported.metadata.namespace || createYamlNamespace || namespace || "default",
+            ...(typeof importedReplicas === "number" ? { replicas: importedReplicas } : {}),
+          });
+          setYamlImportNotice("已将名称、名称空间、副本数和完整工作负载配置回填到表单；无法由常规表单编辑的字段仍保留在资源草稿中。");
+          setIsDirty(true);
+        }
+      } catch (error) {
+        setYamlImportNotice(error instanceof Error
+          ? `YAML 无法回填：${error.message}。原 YAML 草稿已保留，表单草稿未修改。`
+          : "YAML 无法回填；原 YAML 草稿已保留，表单草稿未修改。");
+      }
+    }
+    setCreateMode("form");
+  };
 
   const applyWorkspaceIssues = (issues: WorkloadWorkspaceValidationIssue[]) => {
     if (!issues.length) return;
@@ -938,7 +711,7 @@ export default function WorkloadCreateWorkspacePage() {
                 const nextClusterId = clusterId || clusterOptions[0]?.value || "";
                 setCreateYamlClusterId(nextClusterId);
                 setCreateYamlNamespace(namespace || "default");
-                setCreateMode((mode) => (mode === "yaml" ? "form" : "yaml"));
+                switchCreateMode(createMode === "yaml" ? "form" : "yaml");
               }}
             >
               {createMode === "yaml" ? "表单创建" : "YAML / 上传"}
@@ -955,9 +728,9 @@ export default function WorkloadCreateWorkspacePage() {
         <OpsSurface variant="workbench" padding="md" className="workload-create-workspace__surface">
           <ResourceCreateMethodTabs
             mode={createMode}
-            onModeChange={(mode) => setCreateMode(mode)}
+            onModeChange={switchCreateMode}
             yaml={createYaml}
-            onYamlChange={setCreateYaml}
+            onYamlChange={(yaml) => { setCreateYaml(yaml); setCreateYamlEdited(true); }}
             clusterId={workspace?.clusterId || createYamlClusterId}
             onClusterIdChange={setCreateYamlClusterId}
             namespace={createYamlNamespace}
@@ -968,14 +741,10 @@ export default function WorkloadCreateWorkspacePage() {
             kindHint="Workload"
             disabled={submitting}
             formContent={(
-              <Alert
-                type="info"
-                showIcon
-                message="表单工作区"
-                description="切回表单后可继续使用七步创建流程，当前 YAML 内容不会自动回填到表单。"
-              />
+              <Alert type="info" showIcon message="表单工作区" description="切换模式不会丢弃另一种模式的草稿。" />
             )}
           />
+          {yamlImportNotice ? <Alert type="info" showIcon title={yamlImportNotice} /> : null}
           <div className={`${editorStyles.footer} ${editorStyles.wizardFooter}`} role="group" aria-label="资源编辑操作">
               <Button disabled={submitting} onClick={handleGoBack}>返回</Button>
               <Button type="primary" loading={submitting} onClick={() => void handleYamlSubmit()}>
@@ -993,7 +762,6 @@ export default function WorkloadCreateWorkspacePage() {
             kind: initialKind,
             namespace: "default",
             replicas: 1,
-            containerName: "main",
             mountPvc: false,
             createService: false,
             createIngress: false,
@@ -1001,15 +769,30 @@ export default function WorkloadCreateWorkspacePage() {
             service: { type: "ClusterIP", servicePort: 80, containerPort: 80 },
             ingress: { path: "/" },
             pvcMount: { useExistingPvc: true, storageSourceType: "PVC" },
-            probes: {
-              liveness: { enabled: false, type: "httpGet", scheme: "HTTP" },
-              readiness: { enabled: false, type: "httpGet", scheme: "HTTP" },
-              startup: { enabled: false, type: "httpGet", scheme: "HTTP" },
-            },
-            initContainers: [],
           }}
           onValuesChange={(changedValues) => {
             persistDraft();
+            if (typeof changedValues.clusterId === "string") {
+              form.setFieldValue("namespace", undefined);
+            }
+            const values = form.getFieldsValue(true) as Partial<WorkspaceFormValues>;
+            setWorkloadManifest((current) => {
+              let next = syncWorkloadIdentity(current, values.name?.trim() ?? "", values.namespace?.trim() || "default");
+              if (supportsReplicas && typeof values.replicas === "number") {
+                next = setManifestValue(next, ["spec", "replicas"], values.replicas);
+              }
+              return next;
+            });
+            if (typeof changedValues.name === "string") {
+              const previousName = workloadManifest.metadata.name;
+              const currentServiceName = form.getFieldValue(["service", "name"]);
+              if (!currentServiceName || currentServiceName === previousName) form.setFieldValue(["service", "name"], changedValues.name.trim());
+              const currentIngressName = form.getFieldValue(["ingress", "name"]);
+              if (!currentIngressName || currentIngressName === `${previousName}-ingress`) form.setFieldValue(["ingress", "name"], `${changedValues.name.trim()}-ingress`);
+              const currentRouteName = form.getFieldValue(["ingressRoute", "name"]);
+              if (!currentRouteName || currentRouteName === `${previousName}-route`) form.setFieldValue(["ingressRoute", "name"], `${changedValues.name.trim()}-route`);
+            }
+            if (typeof changedValues.replicas === "number") setWorkloadManifest((current) => setManifestValue(current, ["spec", "replicas"], changedValues.replicas));
             const changedPaths = flattenChangedValuePaths(changedValues);
             if (changedPaths.length === 0) return;
             form.setFields(
@@ -1026,7 +809,7 @@ export default function WorkloadCreateWorkspacePage() {
             }
             setSubmitting(true);
             try {
-              const payload = form.getFieldsValue(true) as WorkspaceFormValues;
+              const payload = buildWorkspaceFormPayload(form.getFieldsValue(true) as Partial<WorkspaceFormValues>, workloadManifest, kind);
               const validation = await validateWorkloadWorkspace(payload, accessToken);
               if (!validation.valid) {
                 const firstError = validation.errors[0];
@@ -1036,7 +819,7 @@ export default function WorkloadCreateWorkspacePage() {
               }
               const rendered = await renderWorkloadWorkspaceYaml(payload, accessToken);
               parseResourceDocuments(rendered.yaml);
-              setPrepared({yaml:rendered.yaml,clusterId:payload.clusterId,namespace:payload.namespace,kind:payload.kind});
+              setPrepared({yaml:rendered.yaml,clusterId:payload.clusterId ?? "",namespace:payload.namespace ?? "default",kind:payload.kind ?? kind});
               setIsDirty(false);
             } catch (error) {
               const issues = extractWorkspaceIssuesFromError(error);
@@ -1055,9 +838,10 @@ export default function WorkloadCreateWorkspacePage() {
             onChange={(targetStep) => void handleStepChange(targetStep)}
             style={{ marginBottom: 24 }}
           />
+          {yamlImportNotice ? <Alert type="info" showIcon title={yamlImportNotice} style={{ marginBottom: 16 }} /> : null}
 
           {currentStep === 0 ? (
-            <OpsFormSection title="基础信息" description="选择创建目标、资源类型和基础副本设置。">
+            <OpsFormSection title="基础信息" description="资源类型由当前入口确定；集群沿用当前上下文。">
               <Row gutter={[16, 16]}>
                 {!workspace ? <Col xs={24} md={8}>
                   <Form.Item name="clusterId" label="集群" rules={[{ required: true, message: "请选择集群" }]}>
@@ -1070,17 +854,24 @@ export default function WorkloadCreateWorkspacePage() {
                     />
                   </Form.Item>
                 </Col> : null}
-                <Col xs={24} md={8}>
-                  <Form.Item name="namespace" label="名称空间" rules={[{ required: true, message: "请输入名称空间" }]}>
-                    <Input placeholder="default" />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={8}>
-                  <Form.Item name="kind" label="资源类型" rules={[{ required: true, message: "请选择资源类型" }]}>
-                    <Select options={KIND_OPTIONS} />
+                <Col xs={24} md={workspace ? 12 : 8}>
+                  <Form.Item name="namespace" label="名称空间" rules={[{ required: true, message: "请选择名称空间" }]}>
+                    <Select
+                      placeholder={namespacesQuery.isLoading ? "正在加载名称空间" : "选择名称空间"}
+                      options={namespaceOptions}
+                      loading={namespacesQuery.isLoading}
+                      disabled={!clusterId || namespacesQuery.isLoading || namespaceOptions.length === 0}
+                      showSearch
+                      optionFilterProp="label"
+                      notFoundContent={namespacesQuery.isLoading ? "正在加载名称空间" : "当前集群没有可用名称空间"}
+                    />
                   </Form.Item>
                 </Col>
               </Row>
+              {namespacesQuery.error ? <Alert type="error" showIcon title="名称空间加载失败" description={namespacesQuery.error.message} /> : null}
+              {!namespacesQuery.isLoading && !namespacesQuery.error && clusterId && namespaceOptions.length === 0 ? (
+                <Alert type="info" showIcon title="当前集群没有可用名称空间，请先在名称空间管理中创建。" />
+              ) : null}
 
               <Row gutter={[16, 16]}>
                 <Col xs={24} md={12}>
@@ -1100,34 +891,26 @@ export default function WorkloadCreateWorkspacePage() {
           ) : null}
 
           {currentStep === 1 ? (
-            <OpsFormSection title="主容器" description="配置主容器名称、镜像和可选启动命令。">
-              <Row gutter={[16, 16]}>
-                <Col xs={24} md={8}>
-                  <Form.Item name="containerName" label="容器名称" rules={[{ required: true, message: "请输入容器名称" }]}>
-                    <Input placeholder="main" />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={16}>
-                  <Form.Item name="image" label="镜像地址" rules={[{ required: true, message: "请输入镜像地址" }]}>
-                    <Input placeholder="nginx:latest" />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={12}>
-                  <Form.Item name="command" label="命令（可选）">
-                    <Input placeholder="sh -c" />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={12}>
-                  <Form.Item name="args" label="参数（可选）">
-                    <Input placeholder="echo hello" />
-                  </Form.Item>
-                </Col>
-              </Row>
+            <OpsFormSection title="容器配置" description="配置运行容器、Init 容器、镜像、环境变量、端口与资源请求。">
+              <WorkloadResourceForm
+                value={workloadManifest}
+                onChange={(next) => {
+                  const identity = form.getFieldsValue(["name", "namespace"]) as Partial<WorkspaceFormValues>;
+                  setWorkloadManifest(syncWorkloadIdentity(next, identity.name?.trim() ?? "", identity.namespace?.trim() || "default"));
+                  persistDraft();
+                }}
+                mode="create"
+                disabled={submitting}
+                step={1}
+                clusterId={clusterId}
+                token={accessToken ?? undefined}
+                guidedCreate
+              />
             </OpsFormSection>
           ) : null}
 
           {currentStep === 2 ? (
-            <OpsFormSection title="存储配置" description="按需挂载现有 PVC/PV/StorageClass，或创建新的 PVC。">
+            <OpsFormSection title="存储配置" description="常用方式为挂载已有 PVC 或新建 PVC；指定已有 PV 可在高级绑定中配置。">
               <Form.Item name="mountPvc" valuePropName="checked">
                 <Switch checkedChildren="启用 PVC 挂载" unCheckedChildren="不挂载 PVC" />
               </Form.Item>
@@ -1140,21 +923,21 @@ export default function WorkloadCreateWorkspacePage() {
 
                   {useExistingPvc ? (
                     <>
-                      <Form.Item name={["pvcMount", "storageSourceType"]} label="资源类型">
-                        <Select
-                          options={[
-                            { label: "PersistentVolumeClaim (PVC)", value: "PVC" },
-                            { label: "PersistentVolume (PV)", value: "PV" },
-                            { label: "StorageClass", value: "SC" },
-                          ]}
-                        />
-                      </Form.Item>
+                      <details className={editorStyles.advanced}>
+                        <summary>高级绑定选项</summary>
+                        <div className={editorStyles.advancedBody}>
+                          <Form.Item name={["pvcMount", "storageSourceType"]} label="绑定方式">
+                            <Select options={[
+                              { label: "挂载已有 PVC", value: "PVC" },
+                              { label: "基于已有 PV 创建 PVC", value: "PV" },
+                            ]} />
+                          </Form.Item>
+                        </div>
+                      </details>
                       <Typography.Text type="secondary" style={{ display: "block", marginBottom: 8 }}>
                         {storageSourceType === "PVC"
                           ? (pvcQuery.isLoading ? "正在加载 PVC 列表..." : pvcScopeText)
-                          : storageSourceType === "PV"
-                            ? (pvQuery.isLoading ? "正在加载 PV 列表..." : pvcScopeText)
-                            : (storageClassQuery.isLoading ? "正在加载 StorageClass 列表..." : pvcScopeText)}
+                          : (pvQuery.isLoading ? "正在加载 PV 列表..." : pvcScopeText)}
                       </Typography.Text>
                       {storageQueryErrorMessage ? (
                         <Alert
@@ -1169,13 +952,9 @@ export default function WorkloadCreateWorkspacePage() {
                           className="workload-create-state-alert"
                           type="info"
                           showIcon
-                          title={
-                            storageSourceType === "PVC"
-                              ? `在 ${pvcScopeText.replace("当前作用域：", "")} 下未发现 PVC，可切换名称空间或改为新建 PVC。`
-                              : storageSourceType === "PV"
-                                ? `在 ${pvcScopeText.replace("当前作用域：", "")} 下未发现 PV。`
-                                : `在 ${pvcScopeText.replace("当前作用域：", "")} 下未发现 StorageClass。`
-                          }
+                            title={storageSourceType === "PVC"
+                              ? `在 ${pvcScopeText.replace("当前作用域：", "")} 下未发现 PVC，可改为新建 PVC。`
+                              : `在 ${pvcScopeText.replace("当前作用域：", "")} 下未发现 PV。`}
                         />
                       ) : null}
                       {storageSourceType === "PVC" ? (
@@ -1217,29 +996,7 @@ export default function WorkloadCreateWorkspacePage() {
                           </Typography.Text>
                         </>
                       ) : null}
-                      {storageSourceType === "SC" ? (
-                        <>
-                          <Form.Item
-                            name={["pvcMount", "existingStorageClassName"]}
-                            label="选择 StorageClass"
-                            rules={[{ required: true, message: "请选择 StorageClass" }]}
-                          >
-                            <Select
-                              placeholder={storageSelectionPlaceholder}
-                              options={storageClassOptions}
-                              disabled={storageSelectionDisabled}
-                              loading={storageClassQuery.isLoading}
-                              showSearch
-                              optionFilterProp="label"
-                              notFoundContent={storageClassQuery.isLoading ? "正在加载..." : `未找到 StorageClass（${pvcScopeText}）`}
-                            />
-                          </Form.Item>
-                          <Typography.Text type="secondary" style={{ display: "block", marginBottom: 8 }}>
-                            选择 StorageClass 后会自动创建 PVC 并挂载到容器。
-                          </Typography.Text>
-                        </>
-                      ) : null}
-                      {storageSourceType !== "PVC" ? (
+                      {storageSourceType === "PV" ? (
                         <Row gutter={[12, 12]}>
                           <Col xs={24} md={12}>
                             <Form.Item name={["pvcMount", "newPvcName"]} label="自动创建 PVC 名称（可选）">
@@ -1295,7 +1052,7 @@ export default function WorkloadCreateWorkspacePage() {
             </OpsFormSection>
           ) : null}
 
-          {currentStep === 3 ? (
+          {currentStep === 2 ? (
             <OpsFormSection title="网络配置" description="可同时创建 Service 与 Kubernetes Ingress。">
               <Form.Item name="createService" valuePropName="checked">
                 <Switch checkedChildren="同时创建 Service" unCheckedChildren="不创建 Service" />
@@ -1342,7 +1099,10 @@ export default function WorkloadCreateWorkspacePage() {
                 <OpsSurface className="workload-create-workspace__subsurface" variant="raised" padding="sm">
                   <Form.Item name="networkMode" label="网络模式" rules={[{ required: true, message: "请选择网络模式" }]}>
                     <Select
-                      options={[{ label: "Ingress", value: "ingress" }]}
+                      options={[
+                        { label: "Ingress", value: "ingress" },
+                        { label: "IngressRoute（Traefik）", value: "ingressroute" },
+                      ]}
                     />
                   </Form.Item>
                   {networkMode === "ingressroute" ? (
@@ -1424,224 +1184,26 @@ export default function WorkloadCreateWorkspacePage() {
             </OpsFormSection>
           ) : null}
 
-          {currentStep === 4 ? (
-            <OpsFormSection title="初始化容器" description="为工作负载添加按顺序执行的 init containers。">
-              <Form.List name="initContainers">
-                {(fields, { add, remove }) => (
-                  <Space orientation="vertical" size={12} style={{ width: "100%" }}>
-                    {fields.map((field, index) => (
-                      <OpsSurface key={field.key} className="workload-create-workspace__subsurface" variant="raised" padding="sm">
-                        <Row gutter={[12, 12]}>
-                          <Col xs={24} md={6}>
-                            <Form.Item
-                              name={[field.name, "name"]}
-                              label={`容器名 #${index + 1}`}
-                              rules={[{ required: true, message: "请输入初始化容器名称" }]}
-                            >
-                              <Input placeholder="init-setup" />
-                            </Form.Item>
-                          </Col>
-                          <Col xs={24} md={10}>
-                            <Form.Item
-                              name={[field.name, "image"]}
-                              label="镜像"
-                              rules={[{ required: true, message: "请输入初始化容器镜像" }]}
-                            >
-                              <Input placeholder="busybox:1.36" />
-                            </Form.Item>
-                          </Col>
-                          <Col xs={24} md={4}>
-                            <Form.Item name={[field.name, "command"]} label="命令">
-                              <Input placeholder="sh -c" />
-                            </Form.Item>
-                          </Col>
-                          <Col xs={24} md={4}>
-                            <Form.Item name={[field.name, "args"]} label="参数">
-                              <Input placeholder="echo init" />
-                            </Form.Item>
-                          </Col>
-                        </Row>
-                        <Button danger onClick={() => remove(field.name)}>
-                          删除初始化容器
-                        </Button>
-                      </OpsSurface>
-                    ))}
-                    <Button icon={<PlusOutlined />} onClick={() => add({})}>
-                      添加初始化容器
-                    </Button>
-                  </Space>
-                )}
-              </Form.List>
+          {currentStep === 2 ? (
+            <OpsFormSection title="高级配置" description="可选的标签、调度、健康检查和 Pod 级设置集中在此处。">
+              <WorkloadResourceForm
+                value={workloadManifest}
+                onChange={(next) => {
+                  const identity = form.getFieldsValue(["name", "namespace"]) as Partial<WorkspaceFormValues>;
+                  setWorkloadManifest(syncWorkloadIdentity(next, identity.name?.trim() ?? "", identity.namespace?.trim() || "default"));
+                  persistDraft();
+                }}
+                mode="create"
+                disabled={submitting}
+                step={2}
+                clusterId={clusterId}
+                token={accessToken ?? undefined}
+                guidedCreate
+              />
             </OpsFormSection>
           ) : null}
 
-          {currentStep === 5 ? (
-            <OpsFormSection title="高级选项" description="配置调度策略、亲和性、容忍度和健康探针。">
-              <OpsSurface className="workload-create-workspace__subsurface" variant="raised" padding="sm">
-                <Typography.Title level={5} style={{ marginTop: 0 }}>
-                  调度策略
-                </Typography.Title>
-                <Row gutter={[12, 12]}>
-                  <Col xs={24}>
-                    <Form.Item
-                      name={["scheduling", "nodeSelector"]}
-                      label="Node Selector（每行 key=value）"
-                      rules={[{ validator: (_, value) => validateNodeSelectorInput(value) }]}
-                    >
-                      <Input.TextArea rows={3} placeholder={"disktype=ssd\nzone=cn-shanghai-a"} />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} md={12}>
-                    <Form.Item
-                      name={["scheduling", "tolerations"]}
-                      label="Tolerations（JSON 数组）"
-                      rules={[{ validator: (_, value) => validateJsonArrayInput(value) }]}
-                    >
-                      <Input.TextArea
-                        rows={6}
-                        placeholder={'[{"key":"dedicated","operator":"Equal","value":"aiops","effect":"NoSchedule"}]'}
-                      />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} md={12}>
-                    <Form.Item
-                      name={["scheduling", "affinity"]}
-                      label="Affinity（JSON 对象）"
-                      rules={[{ validator: (_, value) => validateJsonObjectInput(value) }]}
-                    >
-                      <Input.TextArea
-                        rows={6}
-                        placeholder={'{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/arch","operator":"In","values":["amd64"]}]}]}}}'}
-                      />
-                    </Form.Item>
-                  </Col>
-                </Row>
-              </OpsSurface>
-
-              {(["liveness", "readiness", "startup"] as const).map((probeName) => {
-                const probeLabelMap = {
-                  liveness: "Liveness Probe",
-                  readiness: "Readiness Probe",
-                  startup: "Startup Probe",
-                } as const;
-                const currentProbe = previewValues?.probes?.[probeName];
-                const probeType = currentProbe?.type ?? "httpGet";
-                const enabled = currentProbe?.enabled ?? false;
-                return (
-                  <OpsSurface key={probeName} className="workload-create-workspace__subsurface" variant="raised" padding="sm">
-                    <Row gutter={[12, 12]} align="middle">
-                      <Col xs={24} md={8}>
-                        <Typography.Title level={5} style={{ margin: 0 }}>{probeLabelMap[probeName]}</Typography.Title>
-                      </Col>
-                      <Col xs={24} md={8}>
-                        <Form.Item name={["probes", probeName, "enabled"]} valuePropName="checked" style={{ marginBottom: 0 }}>
-                          <Switch checkedChildren="启用" unCheckedChildren="关闭" />
-                        </Form.Item>
-                      </Col>
-                      <Col xs={24} md={8}>
-                        <Form.Item name={["probes", probeName, "type"]} label="探针类型" style={{ marginBottom: 0 }}>
-                          <Select
-                            options={[
-                              { label: "HTTP GET", value: "httpGet" },
-                              { label: "TCP Socket", value: "tcpSocket" },
-                              { label: "Exec", value: "exec" },
-                            ]}
-                            disabled={!enabled}
-                          />
-                        </Form.Item>
-                      </Col>
-                    </Row>
-                    <Row gutter={[12, 12]} style={{ marginTop: 8 }}>
-                      {probeType === "httpGet" ? (
-                        <>
-                          <Col xs={24} md={8}>
-                            <Form.Item
-                              name={["probes", probeName, "path"]}
-                              label="Path"
-                              rules={enabled ? [{ validator: (_, value) => validateProbeHttpPathInput(value) }] : undefined}
-                            >
-                              <Input placeholder="/healthz" disabled={!enabled} />
-                            </Form.Item>
-                          </Col>
-                          <Col xs={24} md={8}>
-                            <Form.Item
-                              name={["probes", probeName, "port"]}
-                              label="Port"
-                              rules={[{ required: enabled, message: "请输入端口" }]}
-                            >
-                              <InputNumber min={1} max={65535} precision={0} style={{ width: "100%" }} disabled={!enabled} />
-                            </Form.Item>
-                          </Col>
-                          <Col xs={24} md={8}>
-                            <Form.Item name={["probes", probeName, "scheme"]} label="Scheme">
-                              <Select
-                                options={[
-                                  { label: "HTTP", value: "HTTP" },
-                                  { label: "HTTPS", value: "HTTPS" },
-                                ]}
-                                disabled={!enabled}
-                              />
-                            </Form.Item>
-                          </Col>
-                        </>
-                      ) : null}
-                      {probeType === "tcpSocket" ? (
-                        <Col xs={24} md={8}>
-                          <Form.Item
-                            name={["probes", probeName, "port"]}
-                            label="Port"
-                            rules={[{ required: enabled, message: "请输入端口" }]}
-                          >
-                            <InputNumber min={1} max={65535} precision={0} style={{ width: "100%" }} disabled={!enabled} />
-                          </Form.Item>
-                        </Col>
-                      ) : null}
-                      {probeType === "exec" ? (
-                        <Col xs={24}>
-                          <Form.Item
-                            name={["probes", probeName, "command"]}
-                            label="Command"
-                            rules={enabled ? [{ validator: (_, value) => validateProbeCommandInput(value) }] : undefined}
-                          >
-                            <Input placeholder="sh -c cat /tmp/healthy" disabled={!enabled} />
-                          </Form.Item>
-                        </Col>
-                      ) : null}
-                    </Row>
-                    <Row gutter={[12, 12]}>
-                      <Col xs={24} md={6}>
-                        <Form.Item name={["probes", probeName, "initialDelaySeconds"]} label="Initial Delay(s)">
-                          <InputNumber min={0} precision={0} style={{ width: "100%" }} disabled={!enabled} />
-                        </Form.Item>
-                      </Col>
-                      <Col xs={24} md={6}>
-                        <Form.Item name={["probes", probeName, "periodSeconds"]} label="Period(s)">
-                          <InputNumber min={1} precision={0} style={{ width: "100%" }} disabled={!enabled} />
-                        </Form.Item>
-                      </Col>
-                      <Col xs={24} md={6}>
-                        <Form.Item name={["probes", probeName, "timeoutSeconds"]} label="Timeout(s)">
-                          <InputNumber min={1} precision={0} style={{ width: "100%" }} disabled={!enabled} />
-                        </Form.Item>
-                      </Col>
-                      <Col xs={24} md={6}>
-                        <Form.Item name={["probes", probeName, "failureThreshold"]} label="Failure Threshold">
-                          <InputNumber min={1} precision={0} style={{ width: "100%" }} disabled={!enabled} />
-                        </Form.Item>
-                      </Col>
-                      <Col xs={24} md={6}>
-                        <Form.Item name={["probes", probeName, "successThreshold"]} label="Success Threshold">
-                          <InputNumber min={1} precision={0} style={{ width: "100%" }} disabled={!enabled} />
-                        </Form.Item>
-                      </Col>
-                    </Row>
-                  </OpsSurface>
-                );
-              })}
-            </OpsFormSection>
-          ) : null}
-
-          {currentStep === 6 ? (
+          {currentStep === 3 ? (
             <OpsFormSection title="预览提交" description="提交前确认资源摘要和渲染后的 YAML。">
               <div className="workload-create-workspace__preview-grid">
                 <div className="workload-create-workspace__summary">
@@ -1654,7 +1216,7 @@ export default function WorkloadCreateWorkspacePage() {
                   <span>集群</span>
                   <strong>{previewYamlQuery.data?.summary.clusterId || previewValues?.clusterId || "-"}</strong>
                   <span>主容器镜像</span>
-                  <strong>{previewYamlQuery.data?.summary.image || previewValues?.image || "-"}</strong>
+                  <strong>{previewYamlQuery.data?.summary.image || previewMainImage || "-"}</strong>
                   <span>PVC 挂载</span>
                   <strong>{previewYamlQuery.data?.summary.createPvc ? "新建" : (previewValues?.mountPvc ? "已启用" : "否")}</strong>
                   <span>创建 Service</span>
@@ -1664,23 +1226,13 @@ export default function WorkloadCreateWorkspacePage() {
                   <span>网络模式</span>
                   <strong>{createIngress ? (networkMode === "ingressroute" ? "IngressRoute" : "Ingress") : "-"}</strong>
                   <span>调度策略</span>
-                  <strong>
-                    {previewValues?.scheduling?.nodeSelector?.trim() ||
-                    previewValues?.scheduling?.tolerations?.trim() ||
-                    previewValues?.scheduling?.affinity?.trim()
-                      ? "已配置"
-                      : "默认"}
-                  </strong>
+                  <strong>{hasScheduling ? "已配置" : "默认"}</strong>
                   <span>探针配置</span>
-                  <strong>
-                    {(previewValues?.probes?.liveness?.enabled ||
-                      previewValues?.probes?.readiness?.enabled ||
-                      previewValues?.probes?.startup?.enabled)
-                      ? "已配置"
-                      : "默认"}
-                  </strong>
+                  <strong>{hasProbes ? "已配置" : "默认"}</strong>
                   <span>初始化容器</span>
-                  <strong>{previewValues?.initContainers?.filter((item) => item.name?.trim() && item.image?.trim()).length ?? 0}</strong>
+                  <strong>{previewInitContainers.length}</strong>
+                  <span>资源限制</span>
+                  <strong>{hasResourceRequirements ? "已配置" : "未配置"}</strong>
                 </div>
                 <div className="workload-create-workspace__yaml-panel">
                   <div className="workload-create-workspace__yaml-header">

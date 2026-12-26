@@ -568,21 +568,6 @@ export function DynamicConfigResourcePage({
     return buildDynamicResourceDetailRequest(buildIdentity(row), kind);
   }
 
-  const openCreate = () => {
-    form.resetFields();
-    const nextClusterId = clusterId || clusterOptions[0]?.value || "";
-    form.setFieldsValue({
-      clusterId: nextClusterId,
-      namespace,
-      limitType: "Container",
-    });
-    setCreateMode("form");
-    setCreateYaml("");
-    setCreateYamlClusterId(nextClusterId);
-    setCreateYamlNamespace(namespace);
-    setCreateOpen(true);
-  };
-
   const submitCreate = async () => {
     if (createMode === "yaml") {
       if (!createYamlClusterId.trim()) {

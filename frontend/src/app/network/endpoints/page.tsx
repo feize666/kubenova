@@ -43,7 +43,7 @@ import {
   type CreateNetworkResourcePayload,
   type NetworkResource,
 } from "@/lib/api/network";
-import { applyResourceYaml, type ResourceDetailRequest, type ResourceIdentity } from "@/lib/api/resources";
+import { applyResourceYaml, type ResourceIdentity } from "@/lib/api/resources";
 import { useClusterNamespaceFilter } from "@/hooks/use-cluster-namespace-filter";
 import { readResourceFilterFromSearchParams, useSyncResourceFilterUrlState } from "@/hooks/use-resource-filter-url-state";
 
@@ -491,7 +491,7 @@ export default function EndpointsPage() {
           <div className="workload-workbench__table-zone">
             <ResourceTable<EndpointsResource>
               queryState={{data,isLoading,isError,error,isFetching:queryIsFetching}}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建Endpoints" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" aria-label="使用 YAML 创建Endpoints" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建Endpoints" editorKind="Endpoints" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="Endpoints" editorMode="yaml" aria-label="使用 YAML 创建Endpoints" /></>}
               rowKey="id"
               columns={columns}
               onResourceNavigate={(request) => setDetailTarget(request)}

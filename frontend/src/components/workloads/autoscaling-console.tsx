@@ -165,13 +165,6 @@ function parseJsonValue<T>(value: string | undefined, field: string): T | undefi
   }
 }
 
-function formatSelectorText(selector?: Record<string, string>): string | undefined {
-  if (!selector || Object.keys(selector).length === 0) return undefined;
-  return Object.entries(selector)
-    .map(([key, value]) => `${key}=${value}`)
-    .join("\n");
-}
-
 function parseSelectorText(value: string | undefined): Record<string, string> | undefined {
   const text = value?.trim();
   if (!text) return undefined;
@@ -198,25 +191,6 @@ function parseSelectorText(value: string | undefined): Record<string, string> | 
   }
 
   return Object.keys(selector).length > 0 ? selector : undefined;
-}
-
-function metricToFormItem(metric: HpaMetricSpec): HpaMetricFormItem {
-  if (metric.sourceType === "Resource") {
-    return {
-      sourceType: "Resource",
-      name: metric.name,
-      targetType: metric.targetType,
-      targetValue: metric.targetValue,
-    };
-  }
-
-  return {
-    sourceType: metric.sourceType,
-    name: metric.metricName,
-    targetType: metric.targetType,
-    targetValue: metric.targetValue,
-    selector: formatSelectorText(metric.selector),
-  };
 }
 
 function buildHpaMetrics(metrics: HpaMetricFormItem[] | undefined): HpaPolicyConfig["metrics"] {
@@ -268,23 +242,6 @@ function buildHpaMetrics(metrics: HpaMetricFormItem[] | undefined): HpaPolicyCon
     });
   });
   return normalized.length > 0 ? normalized : undefined;
-}
-
-function behaviorToFormValue(behavior: HpaPolicyConfig["behavior"] | undefined): HpaBehaviorFormItem | undefined {
-  if (!behavior) return undefined;
-  const toRule = (rule: NonNullable<HpaPolicyConfig["behavior"]>["scaleUp"]): HpaBehaviorRuleFormItem => ({
-    stabilizationWindowSeconds: rule?.stabilizationWindowSeconds,
-    selectPolicy: rule?.selectPolicy,
-    policies: rule?.policies?.map((item) => ({
-      type: item.type,
-      value: item.value,
-      periodSeconds: item.periodSeconds,
-    })),
-  });
-  return {
-    scaleUp: toRule(behavior.scaleUp),
-    scaleDown: toRule(behavior.scaleDown),
-  };
 }
 
 function buildHpaBehavior(value: HpaBehaviorFormItem | undefined): HpaPolicyConfig["behavior"] {
@@ -494,70 +451,6 @@ export function AutoscalingConsole({ defaultType }: AutoscalingConsoleProps) {
     enabled: queryEnabled && Boolean(selectedItem),
     ...RESOURCE_LIST_REFRESH_OPTIONS,
   });
-
-  const openCreatePolicyModal = () => {
-    setEditing(null);
-    setSelectedRowId(null);
-    setModalOpen(true);
-    form.resetFields();
-    const defaultClusterId = clusterId || clusterOptions[0]?.value || "";
-    const defaultNamespace = namespace || "default";
-    setCreateMode("form");
-    setCreateYaml("");
-    setCreateYamlClusterId(defaultClusterId);
-    setCreateYamlNamespace(defaultNamespace);
-    form.setFieldsValue({
-      type: defaultType ?? "HPA",
-      clusterId: defaultClusterId,
-      namespace: defaultNamespace,
-      kind: "Deployment",
-      hpaMinReplicas: 1,
-      hpaMaxReplicas: 3,
-      hpaMetrics: [],
-      hpaBehavior: {
-        scaleUp: { policies: [] },
-        scaleDown: { policies: [] },
-      },
-      vpaUpdateMode: "Auto",
-    });
-  };
-
-  const openEditPolicyModal = (row: AutoscalingPolicyItem) => {
-    setEditing(row);
-    setModalOpen(true);
-    if (row.type === "HPA" && isHpaConfig(row.config)) {
-      form.setFieldsValue({
-        type: row.type,
-        clusterId: row.clusterId,
-        namespace: row.namespace,
-        kind: row.workloadKind,
-        name: getAutoscalingResourceName(row),
-        hpaMinReplicas: row.config.minReplicas,
-        hpaMaxReplicas: row.config.maxReplicas,
-        hpaTargetCpu: row.config.targetCpuUtilizationPercentage,
-        hpaTargetMemory: row.config.targetMemoryUtilizationPercentage,
-        hpaMetrics: row.config.metrics?.map(metricToFormItem) ?? [],
-        hpaBehavior: behaviorToFormValue(row.config.behavior),
-        hpaBehaviorJson: row.config.behavior ? JSON.stringify(row.config.behavior, null, 2) : undefined,
-      });
-      return;
-    }
-    if (row.type === "VPA" && !isHpaConfig(row.config)) {
-      form.setFieldsValue({
-        type: row.type,
-        clusterId: row.clusterId,
-        namespace: row.namespace,
-        kind: row.workloadKind,
-        name: getAutoscalingResourceName(row),
-        vpaUpdateMode: row.config.updateMode,
-        vpaMinCpu: row.config.minAllowedCpu,
-        vpaMaxCpu: row.config.maxAllowedCpu,
-        vpaMinMemory: row.config.minAllowedMemory,
-        vpaMaxMemory: row.config.maxAllowedMemory,
-        vpaControlledResources: row.config.controlledResources,
-      });
-    }
-  };
 
   const createMutation = useMutation({
     mutationFn: (values: PolicyFormValues) => {

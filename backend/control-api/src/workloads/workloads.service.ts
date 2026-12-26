@@ -215,12 +215,68 @@ export interface WorkloadWorkspaceInitContainerDto {
   image?: string;
   command?: string;
   args?: string;
+  resources?: WorkloadWorkspaceResourceRequirementsDto;
 }
 
 export interface WorkloadWorkspaceSchedulingDto {
-  nodeSelector?: string;
+  nodeSelector?: string | Record<string, string>;
   tolerations?: string;
   affinity?: string;
+}
+
+export interface WorkloadWorkspaceResourceRequirementsDto {
+  requests?: Record<string, string>;
+  limits?: Record<string, string>;
+}
+
+interface ParsedWorkspaceQuantity {
+  numerator: bigint;
+  denominator: bigint;
+}
+
+function parseWorkspaceQuantity(raw: string): ParsedWorkspaceQuantity | null {
+  const match = /^(\d+(?:\.\d*)?|\.\d+)(n|u|m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei|[eE][+-]?\d+)?$/.exec(raw);
+  if (!match) return null;
+
+  const numeric = match[1];
+  const [whole = '0', fraction = ''] = numeric.split('.');
+  let numerator = BigInt(`${whole || '0'}${fraction}` || '0');
+  let denominator = 10n ** BigInt(fraction.length);
+  const suffix = match[2] ?? '';
+  const decimalFactors: Record<string, number> = {
+    n: -9,
+    u: -6,
+    m: -3,
+    k: 3,
+    M: 6,
+    G: 9,
+    T: 12,
+    P: 15,
+    E: 18,
+  };
+
+  if (suffix in decimalFactors) {
+    const exponent = decimalFactors[suffix];
+    if (exponent >= 0) numerator *= 10n ** BigInt(exponent);
+    else denominator *= 10n ** BigInt(-exponent);
+  } else if (/^[KMGTPE]i$/.test(suffix)) {
+    const binaryExponents = { Ki: 1, Mi: 2, Gi: 3, Ti: 4, Pi: 5, Ei: 6 } as const;
+    const exponent = binaryExponents[suffix as keyof typeof binaryExponents];
+    numerator *= 1024n ** BigInt(exponent);
+  } else if (/^[eE][+-]?\d+$/.test(suffix)) {
+    const exponent = Number(suffix.slice(1));
+    if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 1000) return null;
+    if (exponent >= 0) numerator *= 10n ** BigInt(exponent);
+    else denominator *= 10n ** BigInt(-exponent);
+  }
+
+  return { numerator, denominator };
+}
+
+function compareWorkspaceQuantities(left: ParsedWorkspaceQuantity, right: ParsedWorkspaceQuantity): number {
+  const leftScaled = left.numerator * right.denominator;
+  const rightScaled = right.numerator * left.denominator;
+  return leftScaled < rightScaled ? -1 : leftScaled > rightScaled ? 1 : 0;
 }
 
 export type WorkloadWorkspaceProbeType = 'httpGet' | 'tcpSocket' | 'exec';
@@ -255,6 +311,13 @@ export interface WorkloadWorkspaceRequest {
   image?: string;
   command?: string;
   args?: string;
+  workloadSpec?: Record<string, unknown>;
+  metadata?: {
+    labels?: Record<string, string>;
+    annotations?: Record<string, string>;
+  };
+  resources?: WorkloadWorkspaceResourceRequirementsDto;
+  podResources?: WorkloadWorkspaceResourceRequirementsDto;
   mountPvc?: boolean;
   pvcMount?: WorkloadWorkspaceStorageMountDto;
   createService?: boolean;
@@ -1050,8 +1113,51 @@ export class WorkloadsService {
     if (!image)
       errors.push(workspaceIssue('image', 'image', '请输入主容器镜像'));
 
-    const nodeSelectorRaw = input.scheduling?.nodeSelector?.trim();
-    if (nodeSelectorRaw) {
+    if (input.workloadSpec) {
+      const podSpec = this.workspacePodSpec(input.kind ?? '', input.workloadSpec);
+      const containers = Array.isArray(podSpec?.containers) ? podSpec.containers : [];
+      containers.forEach((item, index) => {
+        const container = item && typeof item === 'object' ? item as Record<string, unknown> : {};
+        if (typeof container.name !== 'string' || !container.name.trim()) {
+          errors.push(workspaceIssue('image', `workloadSpec.containers.${index}.name`, `容器 ${index + 1} 名称不能为空`));
+        }
+        if (typeof container.image !== 'string' || !container.image.trim()) {
+          errors.push(workspaceIssue('image', `workloadSpec.containers.${index}.image`, `容器 ${index + 1} 镜像不能为空`));
+        }
+      });
+      const initContainers = Array.isArray(podSpec?.initContainers) ? podSpec.initContainers : [];
+      initContainers.forEach((item, index) => {
+        const container = item && typeof item === 'object' ? item as Record<string, unknown> : {};
+        if (typeof container.name !== 'string' || !container.name.trim()) {
+          errors.push(workspaceIssue('init', `workloadSpec.initContainers.${index}.name`, `初始化容器 ${index + 1} 名称不能为空`));
+        }
+        if (typeof container.image !== 'string' || !container.image.trim()) {
+          errors.push(workspaceIssue('init', `workloadSpec.initContainers.${index}.image`, `初始化容器 ${index + 1} 镜像不能为空`));
+        }
+      });
+    }
+
+    for (const [fieldPath, requirements] of [
+      ['resources', input.resources],
+      ['podResources', input.podResources],
+    ] as const) {
+      errors.push(...this.validateWorkspaceResources(requirements, fieldPath, fieldPath === 'podResources' ? 'advanced' : 'image'));
+    }
+    (input.initContainers ?? []).forEach((item, index) => {
+      errors.push(...this.validateWorkspaceResources(item.resources, `initContainers.${index}.resources`, 'init'));
+    });
+    for (const [fieldPath, values] of [
+      ['metadata.labels', input.metadata?.labels],
+      ['metadata.annotations', input.metadata?.annotations],
+    ] as const) {
+      errors.push(...this.validateWorkspaceMetadata(values, fieldPath, fieldPath.endsWith('.labels')));
+    }
+    if (input.scheduling?.nodeSelector && typeof input.scheduling.nodeSelector === 'object') {
+      errors.push(...this.validateWorkspaceMetadata(input.scheduling.nodeSelector, 'scheduling.nodeSelector', true));
+    }
+
+    const nodeSelectorRaw = input.scheduling?.nodeSelector;
+    if (nodeSelectorRaw && (typeof nodeSelectorRaw === 'string' ? nodeSelectorRaw.trim() : Object.keys(nodeSelectorRaw).length)) {
       const parsedNodeSelector = this.parseNodeSelector(nodeSelectorRaw);
       if (!parsedNodeSelector.ok) {
         errors.push(
@@ -1350,6 +1456,54 @@ export class WorkloadsService {
       warnings,
       timestamp: new Date().toISOString(),
     };
+  }
+
+  private validateWorkspaceMetadata(
+    values: Record<string, string> | undefined,
+    fieldPath: string,
+    validateLabelValues = false,
+  ): WorkloadWorkspaceValidationIssue[] {
+    if (!values) return [];
+    const keyPattern = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\/)?[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$/;
+    const labelValuePattern = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$/;
+    return Object.entries(values).flatMap(([key, value]) => {
+      if (!keyPattern.test(key)) return [workspaceIssue('basic', fieldPath, `Key「${key}」不符合 Kubernetes 命名规则`)];
+      if (typeof value !== 'string') return [workspaceIssue('basic', fieldPath, `Key「${key}」的 Value 必须是字符串`)];
+      if (validateLabelValues && value !== '' && !labelValuePattern.test(value)) return [workspaceIssue('basic', fieldPath, `Key「${key}」的 Value「${value}」不符合 Kubernetes 标签值规则`)];
+      return [];
+    });
+  }
+
+  private validateWorkspaceResources(
+    requirements: WorkloadWorkspaceResourceRequirementsDto | undefined,
+    fieldPath: string,
+    step: 'image' | 'init' | 'advanced' = 'image',
+  ): WorkloadWorkspaceValidationIssue[] {
+    if (!requirements) return [];
+    const errors: WorkloadWorkspaceValidationIssue[] = [];
+    const requests = requirements.requests ?? {};
+    const limits = requirements.limits ?? {};
+    const quantities = new Set([...Object.keys(requests), ...Object.keys(limits)]);
+    for (const resource of quantities) {
+      const request = requests[resource];
+      const limit = limits[resource];
+      for (const [scope, raw] of [['requests', request], ['limits', limit]] as const) {
+        if (!raw) continue;
+        const parsed = typeof raw === 'string' ? parseWorkspaceQuantity(raw) : null;
+        const isIntegerResource = resource === 'nvidia.com/gpu';
+        if (!parsed || (isIntegerResource && parsed.numerator % parsed.denominator !== 0n)) {
+          errors.push(workspaceIssue(step, `${fieldPath}.${scope}.${resource}`, `${resource} 的资源量「${raw}」格式无效`));
+        }
+      }
+      if (request && limit) {
+        const requestValue = parseWorkspaceQuantity(request);
+        const limitValue = parseWorkspaceQuantity(limit);
+        if (requestValue && limitValue && compareWorkspaceQuantities(limitValue, requestValue) < 0) {
+          errors.push(workspaceIssue(step, `${fieldPath}.limits.${resource}`, `${resource} 的 limits 不能小于 requests`));
+        }
+      }
+    }
+    return errors;
   }
 
   async submitWorkspace(
@@ -1695,6 +1849,9 @@ export class WorkloadsService {
       image: trim(body.image),
       command: trim(body.command),
       args: trim(body.args),
+      workloadSpec: body.workloadSpec
+        ? structuredClone(body.workloadSpec)
+        : undefined,
       pvcMount: body.pvcMount
         ? {
             ...body.pvcMount,
@@ -1744,7 +1901,10 @@ export class WorkloadsService {
         : undefined,
       scheduling: body.scheduling
         ? {
-            nodeSelector: trim(body.scheduling.nodeSelector),
+            nodeSelector:
+              typeof body.scheduling.nodeSelector === 'string'
+                ? trim(body.scheduling.nodeSelector)
+                : body.scheduling.nodeSelector,
             tolerations: trim(body.scheduling.tolerations),
             affinity: trim(body.scheduling.affinity),
           }
@@ -1762,7 +1922,22 @@ export class WorkloadsService {
         image: trim(item.image),
         command: trim(item.command),
         args: trim(item.args),
+        resources: item.resources
+          ? { requests: item.resources.requests, limits: item.resources.limits }
+          : undefined,
       })),
+      metadata: body.metadata
+        ? {
+            labels: body.metadata.labels ? { ...body.metadata.labels } : undefined,
+            annotations: body.metadata.annotations ? { ...body.metadata.annotations } : undefined,
+          }
+        : undefined,
+      resources: body.resources
+        ? { requests: body.resources.requests, limits: body.resources.limits }
+        : undefined,
+      podResources: body.podResources
+        ? { requests: body.podResources.requests, limits: body.podResources.limits }
+        : undefined,
     };
   }
 
@@ -1974,13 +2149,23 @@ export class WorkloadsService {
     body: WorkloadWorkspaceRequest,
     mountedClaimName?: string,
   ): Prisma.InputJsonValue {
-    const labels = { app: body.name!.trim() };
+    if (body.workloadSpec) {
+      let spec = structuredClone(body.workloadSpec);
+      if (body.mountPvc && body.pvcMount?.mountPath?.trim() && mountedClaimName?.trim()) {
+        spec = this.addWorkspacePvcMount(spec, body.kind ?? '', mountedClaimName.trim(), body.pvcMount.mountPath.trim());
+      }
+      return spec as Prisma.InputJsonValue;
+    }
+
+    const labels = { ...(body.metadata?.labels ?? {}), app: body.name!.trim() };
+    const annotations = body.metadata?.annotations;
     const mainContainer = this.buildWorkspaceContainerSpec({
       name: body.containerName?.trim() || 'main',
       image: body.image!.trim(),
       command: body.command,
       args: body.args,
       probes: body.probes,
+      resources: body.resources,
     });
     const initContainers = (body.initContainers ?? [])
       .filter((item) => item.name?.trim() && item.image?.trim())
@@ -1990,6 +2175,7 @@ export class WorkloadsService {
           image: item.image!.trim(),
           command: item.command,
           args: item.args,
+          resources: item.resources,
         }),
       );
     const volumeMounts = [];
@@ -2017,40 +2203,81 @@ export class WorkloadsService {
       ],
       ...(initContainers.length > 0 ? { initContainers } : {}),
       ...(volumes.length > 0 ? { volumes } : {}),
+      ...(body.podResources ? { resources: body.podResources } : {}),
       ...schedulingPatch,
     };
-    if (body.kind === 'Pod') return podSpec as Prisma.InputJsonValue;
+    if (body.kind === 'Pod') return podSpec as unknown as Prisma.InputJsonValue;
     if (body.kind === 'Deployment') {
       return {
         replicas: body.replicas ?? 1,
         selector: { matchLabels: labels },
-        template: { metadata: { labels }, spec: podSpec },
-      } as Prisma.InputJsonValue;
+        template: { metadata: { labels, ...(annotations && Object.keys(annotations).length ? { annotations } : {}) }, spec: podSpec },
+      } as unknown as Prisma.InputJsonValue;
     }
     if (body.kind === 'StatefulSet')
       return {
         replicas: body.replicas ?? 1,
         serviceName: body.name!.trim(),
         selector: { matchLabels: labels },
-        template: { metadata: { labels }, spec: podSpec },
-      } as Prisma.InputJsonValue;
+        template: { metadata: { labels, ...(annotations && Object.keys(annotations).length ? { annotations } : {}) }, spec: podSpec },
+      } as unknown as Prisma.InputJsonValue;
     if (body.kind === 'ReplicaSet')
       return {
         replicas: body.replicas ?? 1,
         selector: { matchLabels: labels },
-        template: { metadata: { labels }, spec: podSpec },
-      } as Prisma.InputJsonValue;
+        template: { metadata: { labels, ...(annotations && Object.keys(annotations).length ? { annotations } : {}) }, spec: podSpec },
+      } as unknown as Prisma.InputJsonValue;
     return {
       selector: { matchLabels: labels },
-      template: { metadata: { labels }, spec: podSpec },
-    } as Prisma.InputJsonValue;
+      template: { metadata: { labels, ...(annotations && Object.keys(annotations).length ? { annotations } : {}) }, spec: podSpec },
+    } as unknown as Prisma.InputJsonValue;
+  }
+
+  private workspacePodSpec(kind: string, spec: Record<string, unknown>): Record<string, unknown> | undefined {
+    let path: string[];
+    if (kind === 'Pod') path = [];
+    else if (kind === 'CronJob') path = ['jobTemplate', 'spec', 'template', 'spec'];
+    else path = ['template', 'spec'];
+    let value: unknown = spec;
+    for (const segment of path) {
+      value = value && typeof value === 'object' ? (value as Record<string, unknown>)[segment] : undefined;
+    }
+    return value && typeof value === 'object' ? value as Record<string, unknown> : undefined;
+  }
+
+  private addWorkspacePvcMount(
+    spec: Record<string, unknown>,
+    kind: string,
+    claimName: string,
+    mountPath: string,
+  ): Record<string, unknown> {
+    const next = structuredClone(spec);
+    const pod = this.workspacePodSpec(kind, next);
+    if (!pod) return next;
+    const volumes = Array.isArray(pod.volumes)
+      ? (pod.volumes as Array<Record<string, unknown>>).filter((volume) => volume && typeof volume === 'object')
+      : [];
+    const occupiedNames = new Set(volumes.flatMap((volume) => typeof volume.name === 'string' ? [volume.name] : []));
+    let volumeName = 'workspace-pvc';
+    let suffix = 2;
+    while (occupiedNames.has(volumeName)) volumeName = `workspace-pvc-${suffix++}`;
+    volumes.push({ name: volumeName, persistentVolumeClaim: { claimName } });
+    pod.volumes = volumes;
+    const containers = Array.isArray(pod.containers) ? pod.containers as Array<Record<string, unknown>> : [];
+    if (containers[0]) {
+      const mounts = Array.isArray(containers[0].volumeMounts) ? containers[0].volumeMounts as Array<Record<string, unknown>> : [];
+      mounts.push({ name: volumeName, mountPath });
+      containers[0].volumeMounts = mounts;
+    }
+    return next;
   }
 
   private parseNodeSelector(
-    raw: string,
+    raw: string | Record<string, string>,
   ):
     | { ok: true; value: Record<string, string> }
     | { ok: false; message: string } {
+    if (typeof raw === 'object') return { ok: true, value: raw };
     const result: Record<string, string> = {};
     const lines = raw
       .split('\n')
@@ -2258,7 +2485,7 @@ export class WorkloadsService {
 
     const patch: Record<string, unknown> = {};
 
-    const nodeSelectorRaw = scheduling.nodeSelector?.trim();
+    const nodeSelectorRaw = scheduling.nodeSelector;
     if (nodeSelectorRaw) {
       const parsed = this.parseNodeSelector(nodeSelectorRaw);
       if (parsed.ok && Object.keys(parsed.value).length > 0) {
@@ -2387,7 +2614,8 @@ export class WorkloadsService {
     },
   ): WorkloadWorkspaceRenderedManifest[] {
     const manifests: WorkloadWorkspaceRenderedManifest[] = [];
-    const labels = { app: context.name };
+    const labels = { ...(body.metadata?.labels ?? {}), app: context.name };
+    const annotations = body.metadata?.annotations;
 
     const workloadManifest = {
       apiVersion: this.resolveWorkloadApiVersion(context.kind),
@@ -2396,6 +2624,7 @@ export class WorkloadsService {
         name: context.name,
         namespace: context.namespace,
         labels,
+        ...(annotations && Object.keys(annotations).length ? { annotations } : {}),
       },
       spec: this.buildWorkspaceSpec(body, mountPlan.claimName),
     };
@@ -2589,6 +2818,7 @@ export class WorkloadsService {
     command?: string;
     args?: string;
     probes?: WorkloadWorkspaceProbesDto;
+    resources?: WorkloadWorkspaceResourceRequirementsDto;
   }): Record<string, unknown> {
     const livenessProbe = this.buildWorkspaceProbeSpec(input.probes?.liveness);
     const readinessProbe = this.buildWorkspaceProbeSpec(
@@ -2607,6 +2837,7 @@ export class WorkloadsService {
       ...(livenessProbe ? { livenessProbe } : {}),
       ...(readinessProbe ? { readinessProbe } : {}),
       ...(startupProbe ? { startupProbe } : {}),
+      ...(input.resources ? { resources: input.resources } : {}),
     };
   }
 

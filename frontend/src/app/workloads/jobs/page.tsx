@@ -15,9 +15,6 @@ import {
   Alert,
   App,
   Dropdown,
-  Form,
-  Input,
-  InputNumber,
   Space,
   Typography,
 } from "antd";
@@ -26,10 +23,9 @@ import type {
   HeadlampResourceTableColumn,
   HeadlampTableFilters,
 } from "@/lib/table";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useQuery } from "@tanstack/react-query";
+import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/components/auth-context";
-import { ClusterSelect } from "@/components/cluster-select";
 import { ResourceTable } from "@/components/resource-table";
 import { createTablePreferencesClient } from "@/lib/api/table-preferences";
 import {
@@ -44,29 +40,17 @@ import {
 } from "@/components/resource-action-bar";
 import { ResourcePageHeader } from "@/components/resource-page-header";
 import { ResourceAddButton } from "@/components/resource-add-button";
-import {
-  ResourceCreateMethodTabs,
-  type ResourceCreateMode,
-} from "@/components/resource-create-method-tabs";
 import { ResourceDetailDrawer } from "@/components/resource-detail";
 import { ResourceYamlDrawer } from "@/components/resource-yaml-drawer";
 import { openOpsConfirm } from "@/components/ops/ops-confirm-modal";
 import { OpsFilterChip } from "@/components/ops/ops-filter-chip";
-import { OpsFormSection, OpsModalShell } from "@/components/ops";
 import { OpsSurface } from "@/components/ops/ops-surface";
 import {
-  buildWorkloadSafeEditPatch,
-  createWorkload,
   deleteWorkload,
-  formatWorkloadKeyValueText,
   getWorkloadsByKind,
-  getWorkloadPrimaryImage,
-  patchWorkloadById,
   type WorkloadListItem,
 } from "@/lib/api/workloads";
 import {
-  applyResourceYaml,
-  type ResourceDetailRequest,
   type ResourceIdentity,
 } from "@/lib/api/resources";
 import { getClusters } from "@/lib/api/clusters";
@@ -121,21 +105,10 @@ function selectMatches(value: unknown, filterValue: unknown) {
   return !filterValue || value === filterValue;
 }
 
-interface FormValues {
-  name: string;
-  namespace: string;
-  clusterId: string;
-  replicas: number;
-  image?: string;
-  labelsText?: string;
-  annotationsText?: string;
-}
-
 export default function JobsPage() {
   const openEditor = useResourceEditorNavigation();
   const { message } = App.useApp();
   const searchParams = useSearchParams();
-  const router = useRouter();
   const {
     clusterId: initialClusterId,
     namespace: initialNamespace,
@@ -143,7 +116,6 @@ export default function JobsPage() {
   } = readResourceFilterFromSearchParams(searchParams);
   const { accessToken, isInitializing, role } = useAuth();
   const canWrite = ['admin', 'platform-admin', 'operator', 'cluster-operator'].includes(role.trim().toLowerCase());
-  const queryClient = useQueryClient();
   const now = useNowTicker();
   const [keyword, setKeyword] = useState(initialKeyword);
   const [keywordInput, setKeywordInput] = useState(initialKeyword);
@@ -168,15 +140,7 @@ export default function JobsPage() {
   });
   const [detailTarget, setDetailTarget, detailUrlSession] = useResourceDetailState();
 
-  const [modalOpen, setModalOpen] = useState(false);
-  const [editingItem, setEditingItem] = useState<WorkloadListItem | null>(null);
   const [yamlTarget, setYamlTarget] = useState<ResourceIdentity | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [createMode, setCreateMode] = useState<ResourceCreateMode>("form");
-  const [createYaml, setCreateYaml] = useState("");
-  const [createYamlClusterId, setCreateYamlClusterId] = useState("");
-  const [createYamlNamespace, setCreateYamlNamespace] = useState("");
-  const [form] = Form.useForm<FormValues>();
 
   const queryKey = [
     "workloads",
@@ -236,17 +200,6 @@ export default function JobsPage() {
       ),
     [clustersQuery.data],
   );
-
-  const clusterSelectOptions = useMemo(
-    () =>
-      (clustersQuery.data?.items ?? []).map((c) => ({
-        label: c.name,
-        value: c.id,
-      })),
-    [clustersQuery.data],
-  );
-  const clusterUnavailable =
-    !clustersQuery.isLoading && clusterSelectOptions.length === 0;
 
   const knownNamespaces = useMemo(
     () =>
@@ -318,108 +271,6 @@ export default function JobsPage() {
   );
   useSyncResourceFilterUrlState({ clusterId, namespace, keyword });
 
-  const openAddModal = () => {
-    setEditingItem(null);
-    form.resetFields();
-    const defaultClusterId = clusterId || clusterSelectOptions[0]?.value || "";
-    const defaultNamespace = namespace || "default";
-    form.setFieldsValue({
-      replicas: 1,
-      clusterId: defaultClusterId,
-      namespace: defaultNamespace,
-    });
-    setCreateMode("form");
-    setCreateYaml("");
-    setCreateYamlClusterId(defaultClusterId);
-    setCreateYamlNamespace(defaultNamespace);
-    setModalOpen(true);
-  };
-
-  const handleModalCancel = () => {
-    setModalOpen(false);
-    setEditingItem(null);
-    form.resetFields();
-    setCreateYaml("");
-  };
-
-  const handleModalSubmit = async () => {
-    if (!editingItem && createMode === "yaml") {
-      if (!createYamlClusterId.trim()) {
-        void message.warning("请选择集群");
-        return;
-      }
-      if (!createYaml.trim()) {
-        void message.warning("请输入或上传 YAML");
-        return;
-      }
-
-      setSubmitting(true);
-      try {
-        await applyResourceYaml(
-          {
-            clusterId: createYamlClusterId.trim(),
-            namespace: createYamlNamespace.trim() || undefined,
-            yaml: createYaml.trim(),
-          },
-          accessToken || undefined,
-        );
-        void message.success("Job YAML 已提交");
-        setModalOpen(false);
-        setCreateYaml("");
-        void queryClient.invalidateQueries({ queryKey });
-      } catch (err) {
-        void message.error(
-          err instanceof Error ? err.message : "YAML 提交失败，请重试",
-        );
-      } finally {
-        setSubmitting(false);
-      }
-      return;
-    }
-
-    let values: FormValues;
-    try {
-      values = await form.validateFields();
-    } catch {
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      if (editingItem) {
-        const patch = buildWorkloadSafeEditPatch(editingItem, "Job", values, {
-          includeReplicas: true,
-          includeImage: true,
-        });
-        await patchWorkloadById(editingItem.id, patch, accessToken!);
-        void message.success("Job 更新成功");
-      } else {
-        await createWorkload(
-          {
-            clusterId: values.clusterId,
-            namespace: values.namespace,
-            kind: "Job",
-            name: values.name,
-            replicas: values.replicas,
-          },
-          accessToken!,
-        );
-        void message.success("Job 创建成功");
-      }
-      setModalOpen(false);
-      setEditingItem(null);
-      form.resetFields();
-      setCreateYaml("");
-      void queryClient.invalidateQueries({ queryKey });
-    } catch (err) {
-      void message.error(
-        err instanceof Error ? err.message : "操作失败，请重试",
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   const handleDelete = async (item: WorkloadListItem) => {
     try {
       await deleteWorkload(item.id, accessToken!);
@@ -430,21 +281,6 @@ export default function JobsPage() {
         err instanceof Error ? err.message : "删除失败，请重试",
       );
     }
-  };
-
-  const openEditModal = (item: WorkloadListItem) => {
-    setEditingItem(item);
-    form.resetFields();
-    form.setFieldsValue({
-      name: item.name,
-      namespace: item.namespace,
-      clusterId: item.clusterId,
-      replicas: item.replicas,
-      image: getWorkloadPrimaryImage(item, "Job"),
-      labelsText: formatWorkloadKeyValueText(item.labels),
-      annotationsText: formatWorkloadKeyValueText(item.annotations),
-    });
-    setModalOpen(true);
   };
 
   const buildRowActions = (): MenuProps["items"] =>
@@ -696,7 +532,7 @@ export default function JobsPage() {
                 resetPage();
               }}
               toolbarExtra={scopeFilterControl}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建Job" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" aria-label="使用 YAML 创建Job" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建 Job" editorKind="Job" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="Job" editorMode="yaml" aria-label="使用 YAML 创建 Job" /></>}
               sort={{ sortBy, sortOrder }}
               columns={columns}
               onResourceNavigate={(request) => setDetailTarget(request)}
@@ -720,157 +556,6 @@ export default function JobsPage() {
         </Space>
       </OpsSurface>
 
-      <OpsModalShell
-        title={editingItem ? "编辑 Job" : "新增资源"}
-        open={modalOpen}
-        onOk={() => void handleModalSubmit()}
-        onCancel={handleModalCancel}
-        okText={editingItem ? "保存" : "创建"}
-        cancelText="取消"
-        confirmLoading={submitting}
-        destroyOnHidden
-        width={editingItem ? 540 : 720}
-      >
-        {editingItem ? null : (
-          <ResourceCreateMethodTabs
-            mode={createMode}
-            onModeChange={setCreateMode}
-            yaml={createYaml}
-            onYamlChange={setCreateYaml}
-            clusterId={createYamlClusterId}
-            onClusterIdChange={setCreateYamlClusterId}
-            namespace={createYamlNamespace}
-            onNamespaceChange={setCreateYamlNamespace}
-            clusterOptions={clusterSelectOptions}
-            clusterLoading={clustersQuery.isLoading}
-            clusterUnavailable={clusterUnavailable}
-            kindHint="Job"
-            formContent={
-              <OpsFormSection
-                title="资源配置"
-                description="按当前页面的安全表单字段提交，不覆盖未展示的高级配置。"
-              >
-                <Form form={form} layout="vertical" style={{ marginTop: 16 }}>
-                  <Form.Item
-                    label="名称"
-                    name="name"
-                    rules={[{ required: true, message: "请输入 Job 名称" }]}
-                  >
-                    <Input placeholder="例如：batch-job-1" />
-                  </Form.Item>
-                  <Form.Item
-                    label="名称空间"
-                    name="namespace"
-                    rules={[{ required: true, message: "请输入名称空间" }]}
-                  >
-                    <Input placeholder="例如：default" />
-                  </Form.Item>
-                  <Form.Item
-                    label="集群"
-                    name="clusterId"
-                    rules={[{ required: true, message: "请选择集群" }]}
-                  >
-                    <ClusterSelect
-                      placeholder={
-                        clusterUnavailable ? "集群状态不可用" : "请选择集群"
-                      }
-                      options={clusterSelectOptions}
-                      loading={clustersQuery.isLoading}
-                      disabled={clusterUnavailable}
-                      showSearch
-                      optionFilterProp="label"
-                    />
-                  </Form.Item>
-                  <Form.Item
-                    label="并行数（replicas）"
-                    name="replicas"
-                    rules={[{ required: true, message: "请输入并行数" }]}
-                  >
-                    <InputNumber
-                      min={1}
-                      style={{ width: "100%" }}
-                      placeholder="默认 1"
-                    />
-                  </Form.Item>
-                </Form>
-              </OpsFormSection>
-            }
-          />
-        )}
-        {editingItem ? (
-          <OpsFormSection
-            title="资源配置"
-            description="按当前页面的安全表单字段提交，不覆盖未展示的高级配置。"
-          >
-            <Form form={form} layout="vertical" style={{ marginTop: 16 }}>
-              <Form.Item
-                label="名称"
-                name="name"
-                rules={[{ required: true, message: "请输入 Job 名称" }]}
-              >
-                <Input
-                  placeholder="例如：batch-job-1"
-                  disabled={Boolean(editingItem)}
-                />
-              </Form.Item>
-              <Form.Item
-                label="名称空间"
-                name="namespace"
-                rules={[{ required: true, message: "请输入名称空间" }]}
-              >
-                <Input
-                  placeholder="例如：default"
-                  disabled={Boolean(editingItem)}
-                />
-              </Form.Item>
-              <Form.Item
-                label="集群"
-                name="clusterId"
-                rules={[{ required: true, message: "请选择集群" }]}
-              >
-                <ClusterSelect
-                  placeholder="请选择集群"
-                  options={clusterSelectOptions}
-                  loading={clustersQuery.isLoading}
-                  disabled={Boolean(editingItem)}
-                  showSearch
-                  optionFilterProp="label"
-                />
-              </Form.Item>
-              <Form.Item
-                label="并行数（replicas）"
-                name="replicas"
-                rules={[{ required: true, message: "请输入并行数" }]}
-              >
-                <InputNumber
-                  min={1}
-                  style={{ width: "100%" }}
-                  placeholder="默认 1"
-                />
-              </Form.Item>
-              {editingItem ? (
-                <>
-                  <Form.Item label="主容器镜像" name="image">
-                    <Input placeholder="registry.example.com/job:tag" />
-                  </Form.Item>
-                  <Form.Item label="Labels" name="labelsText">
-                    <Input.TextArea
-                      rows={4}
-                      placeholder={"job=batch\nenv=prod"}
-                    />
-                  </Form.Item>
-                  <Form.Item label="Annotations" name="annotationsText">
-                    <Input.TextArea
-                      rows={4}
-                      placeholder={"description=batch-job\nowner=team-a"}
-                    />
-                  </Form.Item>
-                </>
-              ) : null}
-            </Form>
-          </OpsFormSection>
-        ) : null}
-      </OpsModalShell>
       <ResourceDetailDrawer key={detailUrlSession}
         open={Boolean(detailTarget)}
         onClose={() => setDetailTarget(null)}

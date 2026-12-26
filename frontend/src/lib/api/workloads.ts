@@ -473,6 +473,19 @@ export interface WorkloadWorkspacePayload {
   image?: string;
   command?: string;
   args?: string;
+  workloadSpec?: Record<string, unknown>;
+  metadata?: {
+    labels?: Record<string, string>;
+    annotations?: Record<string, string>;
+  };
+  resources?: {
+    requests?: Record<string, string>;
+    limits?: Record<string, string>;
+  };
+  podResources?: {
+    requests?: Record<string, string>;
+    limits?: Record<string, string>;
+  };
   mountPvc?: boolean;
   pvcMount?: {
     storageSourceType?: "PVC" | "PV" | "SC";
@@ -516,6 +529,10 @@ export interface WorkloadWorkspacePayload {
     image?: string;
     command?: string;
     args?: string;
+    resources?: {
+      requests?: Record<string, string>;
+      limits?: Record<string, string>;
+    };
   }>;
 }
 
@@ -534,7 +551,7 @@ type WorkloadWorkspaceProbePayload = {
 };
 
 type WorkloadWorkspaceSchedulingPayload = {
-  nodeSelector?: string;
+  nodeSelector?: string | Record<string, string>;
   tolerations?: string;
   affinity?: string;
 };
@@ -623,6 +640,19 @@ function normalizeWorkspacePayload(
     image: trim(body.image),
     command: trim(body.command),
     args: trim(body.args),
+    workloadSpec: body.workloadSpec ? structuredClone(body.workloadSpec) : undefined,
+    metadata: body.metadata
+      ? {
+          labels: body.metadata.labels ? { ...body.metadata.labels } : undefined,
+          annotations: body.metadata.annotations ? { ...body.metadata.annotations } : undefined,
+        }
+      : undefined,
+    resources: body.resources
+      ? { requests: body.resources.requests, limits: body.resources.limits }
+      : undefined,
+    podResources: body.podResources
+      ? { requests: body.podResources.requests, limits: body.podResources.limits }
+      : undefined,
     pvcMount: body.pvcMount
       ? {
           ...body.pvcMount,
@@ -669,7 +699,10 @@ function normalizeWorkspacePayload(
       : undefined,
     scheduling: body.scheduling
       ? {
-          nodeSelector: trim(body.scheduling.nodeSelector),
+          nodeSelector:
+            typeof body.scheduling.nodeSelector === 'string'
+              ? trim(body.scheduling.nodeSelector)
+              : body.scheduling.nodeSelector,
           tolerations: trim(body.scheduling.tolerations),
           affinity: trim(body.scheduling.affinity),
         }

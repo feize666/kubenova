@@ -28,7 +28,7 @@ import { RESOURCE_LIST_REFRESH_OPTIONS } from "@/lib/resource-list-refresh";
 import { TABLE_COL_WIDTH, getAdaptiveNameWidth } from "@/lib/table-column-widths";
 import { useAntdTableSortPagination, type HeadlampResourceTableColumn, type HeadlampTableFilters } from "@/lib/table";
 import { applyNetworkResourceYaml, createNetworkResource, deleteNetworkResource, getNetworkResources, type CreateNetworkResourcePayload, type NetworkResource } from "@/lib/api/network";
-import { applyResourceYaml, type ResourceDetailRequest, type ResourceIdentity } from "@/lib/api/resources";
+import { applyResourceYaml, type ResourceIdentity } from "@/lib/api/resources";
 import { useClusterNamespaceFilter } from "@/hooks/use-cluster-namespace-filter";
 import { readResourceFilterFromSearchParams, useSyncResourceFilterUrlState } from "@/hooks/use-resource-filter-url-state";
 
@@ -328,23 +328,6 @@ export default function NetworkPolicyPage() {
     },
   });
 
-  const handleOpenCreate = () => {
-    setEditingItem(null);
-    const nextClusterId = clusterId || clusterOptions[0]?.value || "";
-    const nextNamespace = namespace || "default";
-    form.resetFields();
-    form.setFieldsValue({
-      clusterId: nextClusterId,
-      namespace: nextNamespace,
-      policyTypes: ["Ingress"],
-    });
-    setCreateMode("form");
-    setCreateYaml("");
-    setCreateYamlClusterId(nextClusterId);
-    setCreateYamlNamespace(nextNamespace);
-    setModalOpen(true);
-  };
-
   const handleOpenEdit = (item: NetworkPolicyResource) => {
     if (!isSimpleNetworkPolicySpec(item.spec)) {
       void message.info("复杂 NetworkPolicy 请使用 YAML 编辑");
@@ -638,7 +621,7 @@ export default function NetworkPolicyPage() {
           <div className="workload-workbench__table-zone">
             <ResourceTable<NetworkPolicyResource>
               queryState={{data,isLoading,isError,error,isFetching:queryIsFetching}}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建NetworkPolicy" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" title="使用 YAML 创建NetworkPolicy" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建NetworkPolicy" editorKind="NetworkPolicy" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="NetworkPolicy" editorMode="yaml" title="使用 YAML 创建NetworkPolicy" /></>}
               rowKey="id"
               columns={columns}
               onResourceNavigate={(request) => setDetailTarget(request)}

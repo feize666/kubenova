@@ -301,4 +301,138 @@ describe('WorkloadsService advanced options validate/render/submit', () => {
       );
     }
   });
+
+  it('validates resource quantities and carries metadata plus all resource scopes into rendered YAML', async () => {
+    const { service } = build();
+    const request = {
+      ...validAdvancedInput,
+      metadata: {
+        labels: { tier: 'backend' },
+        annotations: { 'example.com/owner': 'platform' },
+      },
+      resources: { requests: { cpu: '250m', memory: '256Mi' }, limits: { cpu: '1', memory: '1Gi' } },
+      podResources: { requests: { cpu: '500m' }, limits: { cpu: '2' } },
+      initContainers: [{ name: 'prepare', image: 'busybox:1.36', resources: { requests: { cpu: '10m' }, limits: { cpu: '100m' } } }],
+      scheduling: { ...validAdvancedInput.scheduling, nodeSelector: { 'kubernetes.io/arch': 'amd64' } },
+    };
+    const validation = await service.validateWorkspace(request);
+    expect(validation.valid).toBe(true);
+
+    const rendered = await service.renderWorkspaceYaml(request);
+    const manifest = JSON.parse(rendered.manifests.find(item => item.source === 'workload')!.yaml);
+    expect(manifest.metadata.labels).toEqual(expect.objectContaining({ tier: 'backend' }));
+    expect(manifest.metadata.annotations).toEqual({ 'example.com/owner': 'platform' });
+    expect(manifest.spec.template.spec.nodeSelector).toEqual({ 'kubernetes.io/arch': 'amd64' });
+    expect(manifest.spec.template.spec.resources).toEqual(request.podResources);
+    expect(manifest.spec.template.spec.containers[0].resources).toEqual(request.resources);
+    expect(manifest.spec.template.spec.initContainers[0].resources).toEqual(request.initContainers[0].resources);
+
+    const invalid = await service.validateWorkspace({
+      ...request,
+      resources: { requests: { cpu: '500m' }, limits: { cpu: '250m' } },
+    });
+    expect(invalid.valid).toBe(false);
+    expect(invalid.errors).toEqual(expect.arrayContaining([
+      expect.objectContaining({ fieldPath: 'resources.limits.cpu', message: expect.stringContaining('不能小于') }),
+    ]));
+  });
+
+  it('preserves the full native workload spec, including multiple containers and environment references', async () => {
+    const { service } = build();
+    const workloadSpec = {
+      replicas: 2,
+      selector: { matchLabels: { app: 'demo-app' } },
+      template: {
+        metadata: { labels: { app: 'demo-app', tier: 'api' } },
+        spec: {
+          containers: [
+            { name: 'api', image: 'registry.local/api:v1', ports: [{ containerPort: 8080, protocol: 'TCP' }], env: [{ name: 'MODE', value: 'prod' }] },
+            { name: 'metrics', image: 'registry.local/metrics:v1', envFrom: [{ configMapRef: { name: 'metrics-config' } }] },
+          ],
+          initContainers: [{ name: 'prepare', image: 'busybox:1.36', command: ['sh', '-c', 'setup'] }],
+        },
+      },
+    };
+    const request = {
+      ...validAdvancedInput,
+      workloadSpec,
+      containerName: 'api',
+      image: 'registry.local/api:v1',
+    };
+
+    const validation = await service.validateWorkspace(request);
+    expect(validation.valid).toBe(true);
+    const rendered = await service.renderWorkspaceYaml(request);
+    const manifest = JSON.parse(rendered.manifests.find(item => item.source === 'workload')!.yaml);
+    expect(manifest.spec).toEqual(workloadSpec);
+  });
+
+  it('rejects an incomplete secondary container in the native workload spec', async () => {
+    const { service } = build();
+    const validation = await service.validateWorkspace({
+      ...validAdvancedInput,
+      workloadSpec: {
+        selector: { matchLabels: { app: 'demo-app' } },
+        template: { metadata: { labels: { app: 'demo-app' } }, spec: { containers: [
+          { name: 'api', image: 'nginx:latest' },
+          { name: 'metrics', image: '' },
+        ] } },
+      },
+    });
+
+    expect(validation.valid).toBe(false);
+    expect(validation.errors).toEqual(expect.arrayContaining([
+      expect.objectContaining({ field: 'workloadSpec.containers.1.image', message: expect.stringContaining('镜像') }),
+    ]));
+  });
+
+  it('accepts Kubernetes decimal, binary, nano, micro, milli, and exponent quantities', async () => {
+    const { service } = build();
+    const validQuantities = ['1n', '1u', '1m', '0.5', '1k', '1M', '1Ki', '1.5Gi', '1e3', '1E-3'];
+
+    for (const quantity of validQuantities) {
+      const validation = await service.validateWorkspace({
+        ...validAdvancedInput,
+        resources: { requests: { cpu: quantity }, limits: { cpu: quantity } },
+      });
+      expect(validation.valid).toBe(true);
+    }
+  });
+
+  it('compares equivalent and very large quantities exactly before checking limits', async () => {
+    const { service } = build();
+    const equivalent = await service.validateWorkspace({
+      ...validAdvancedInput,
+      resources: {
+        requests: { cpu: '1000m', memory: '1Gi' },
+        limits: { cpu: '1', memory: '1024Mi' },
+      },
+    });
+    expect(equivalent.valid).toBe(true);
+
+    const tooSmall = await service.validateWorkspace({
+      ...validAdvancedInput,
+      resources: {
+        requests: { cpu: '9007199254740993' },
+        limits: { cpu: '9007199254740992' },
+      },
+    });
+    expect(tooSmall.valid).toBe(false);
+    expect(tooSmall.errors.some((issue) => issue.fieldPath === 'resources.limits.cpu' && issue.message.includes('不能小于'))).toBe(true);
+  });
+
+  it('rejects malformed quantities and fractional GPU requests', async () => {
+    const { service } = build();
+    const malformed = await service.validateWorkspace({
+      ...validAdvancedInput,
+      resources: { requests: { cpu: '1foo' } },
+    });
+    expect(malformed.valid).toBe(false);
+
+    const fractionalGpu = await service.validateWorkspace({
+      ...validAdvancedInput,
+      resources: { requests: { 'nvidia.com/gpu': '1.5' } },
+    });
+    expect(fractionalGpu.valid).toBe(false);
+  });
 });

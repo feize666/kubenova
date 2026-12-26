@@ -1714,6 +1714,43 @@ export class ResourcesService {
     })) };
   }
 
+  async getNamespaceResourcePolicies(clusterId: string, namespace: string) {
+    const normalizedClusterId = clusterId.trim();
+    const normalizedNamespace = namespace.trim();
+    if (!normalizedClusterId || !normalizedNamespace) {
+      throw new BadRequestException('clusterId 与 namespace 不能为空');
+    }
+    const client = await this.makeObjectClient(
+      normalizedClusterId,
+      AbortSignal.timeout(25_000),
+    );
+    const result = await this.withDetailTimeout(
+      Promise.all([
+        client.list('v1', 'LimitRange', normalizedNamespace),
+        client.list('v1', 'ResourceQuota', normalizedNamespace),
+      ]),
+      null,
+      8_000,
+    );
+    if (!result) {
+      throw new GatewayTimeoutException('命名空间策略读取超时，请重试');
+    }
+    const [limitRanges, quotas] = result;
+    const inNamespace = (items: unknown[]) =>
+      items.filter(
+        (item) =>
+          this.toRecord(this.toRecord(item).metadata).namespace ===
+          normalizedNamespace,
+      );
+    return {
+      clusterId: normalizedClusterId,
+      namespace: normalizedNamespace,
+      limitRanges: inNamespace(limitRanges.items ?? []),
+      quotas: inNamespace(quotas.items ?? []),
+      timestamp: new Date().toISOString(),
+    };
+  }
+
   async getAccessContext(identity: ResourceIdentity) {
     const meta = this.resolveKind(identity.kind);
     if (!['Deployment', 'StatefulSet', 'DaemonSet', 'ReplicaSet', 'Pod', 'Job', 'CronJob'].includes(meta.kind)) {

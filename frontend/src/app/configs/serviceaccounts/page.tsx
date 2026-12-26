@@ -21,7 +21,6 @@ import { OpsFilterChip, OpsIconActionButton, OpsModalShell, OpsSurface } from "@
 import { ResourceTable } from "@/components/resource-table";
 import { ResourceQueryFeedback } from "@/components/resource-query-feedback";
 import { useResourceListQuery } from "@/hooks/use-resource-list-query";
-import type { ResourceDetailDrawerProps } from "@/components/resource-detail";
 import { ResourceDetailDrawer } from "@/components/resource-detail/resource-detail-drawer";
 import { ResourceYamlDrawer } from "@/components/resource-yaml-drawer";
 import { ResourceTimeCell, useNowTicker } from "@/components/resource-time";
@@ -56,8 +55,6 @@ import { useClusterNamespaceFilter } from "@/hooks/use-cluster-namespace-filter"
 import { readResourceFilterFromSearchParams, useSyncResourceFilterUrlState } from "@/hooks/use-resource-filter-url-state";
 
 type ServiceAccountRecord = DynamicResourceItem;
-type DetailTarget = NonNullable<ResourceDetailDrawerProps["request"]>;
-
 type CreateSaFormValues = {
   clusterId: string;
   name: string;
@@ -640,7 +637,7 @@ export default function ServiceAccountsPage() {
           <div className="workload-workbench__table-zone">
             <ResourceTable<ServiceAccountRecord>
               queryState={listQuery}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建ServiceAccount" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" title="使用 YAML 创建ServiceAccount" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建ServiceAccount" editorKind="ServiceAccount" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="ServiceAccount" editorMode="yaml" title="使用 YAML 创建ServiceAccount" /></>}
               bordered
               rowKey="id"
               columns={columns}

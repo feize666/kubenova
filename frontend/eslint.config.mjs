@@ -9,6 +9,9 @@ const eslintConfig = defineConfig([
   globalIgnores([
     // Default ignores of eslint-config-next:
     ".next/**",
+    ".next-*/**",
+    "public/vendor/elk-worker.min.js",
+    "tmp/kubenova-next-update-build-*/**",
     "out/**",
     "build/**",
     "next-env.d.ts",

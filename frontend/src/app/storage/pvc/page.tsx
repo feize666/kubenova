@@ -55,7 +55,7 @@ import {
   type CreateStorageResourcePayload,
   type StorageResource,
 } from "@/lib/api/storage";
-import { applyResourceYaml, type ResourceDetailRequest, type ResourceIdentity } from "@/lib/api/resources";
+import { applyResourceYaml, type ResourceIdentity } from "@/lib/api/resources";
 import { getClusters } from "@/lib/api/clusters";
 import { createTablePreferencesClient } from "@/lib/api/table-preferences";
 import { ResourceClusterNamespaceFilters } from "@/components/resource-cluster-namespace-filters";
@@ -427,22 +427,6 @@ export default function PvcPage() {
     path: "/storage/pvc",
   });
 
-  const handleOpenCreate = () => {
-    const nextClusterId = clusterId || clusterOptions[0]?.value || "";
-    const nextNamespace = namespace || "default";
-    form.resetFields();
-    form.setFieldsValue({
-      clusterId: nextClusterId,
-      namespace: nextNamespace,
-      accessModes: ["ReadWriteOnce"],
-    });
-    setCreateMode("form");
-    setCreateYaml("");
-    setCreateYamlClusterId(nextClusterId);
-    setCreateYamlNamespace(nextNamespace);
-    setModalOpen(true);
-  };
-
   const columns: HeadlampResourceTableColumn<StorageResource>[] = filterClusterScopedColumns(workspace?.clusterId, [
     {
       title: "声明名称",
@@ -663,7 +647,7 @@ export default function PvcPage() {
                 resetPage();
               }}
               toolbarExtra={scopeFilterControl}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建PVC" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" title="使用 YAML 创建PVC" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建PVC" editorKind="PersistentVolumeClaim" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="PersistentVolumeClaim" editorMode="yaml" title="使用 YAML 创建PVC" /></>}
               sort={{ sortBy, sortOrder }}
               dataSource={tableData}
               bordered

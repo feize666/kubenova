@@ -28,6 +28,38 @@ const backend = [text('后端服务名称', 'backend.service.name', { required: 
 const rules = [tags('API 组（核心组选择 core）', 'apiGroups', ['core', 'apps', 'batch', 'networking.k8s.io', 'rbac.authorization.k8s.io', '*']), tags('资源', 'resources'), tags('动作', 'verbs', ['get', 'list', 'watch', 'create', 'update', 'patch', 'delete', 'deletecollection', '*'], { required: true }), tags('资源名称（可选）', 'resourceNames'), tags('非资源 URL', 'nonResourceURLs')];
 const subjectFields = [select('主体类型', 'kind', ['ServiceAccount', 'User', 'Group'], { required: true }), text('主体名称', 'name', { required: true }), text('主体命名空间', 'namespace', { when: (_value, parent) => getManifestValue(parent, ['kind']) === 'ServiceAccount' }), text('API 组', 'apiGroup', { when: (_value, parent) => getManifestValue(parent, ['kind']) !== 'ServiceAccount' })];
 const roleRef = text('角色引用', 'roleRef', { type: 'group', immutable: true, fields: [select('角色类型', 'kind', ['Role', 'ClusterRole'], { required: true }), text('角色名称', 'name', { required: true }), text('API 组', 'apiGroup', { required: true })] });
+const gatewayListeners = list('监听器', 'spec.listeners', [
+  text('名称', 'name', { required: true }),
+  text('主机名', 'hostname'),
+  port('监听端口', 'port', { required: true }),
+  select('协议', 'protocol', ['HTTP', 'HTTPS', 'TLS', 'TCP', 'UDP'], { required: true }),
+  text('TLS 配置', 'tls', { type: 'group', when: (_value, parent) => ['HTTPS', 'TLS'].includes(String(getManifestValue(parent, ['protocol']))), fields: [
+    select('TLS 模式', 'mode', ['Terminate', 'Passthrough']),
+    yaml('证书引用', 'certificateRefs', 'array'),
+    yaml('客户端验证策略', 'options', 'object'),
+  ] }),
+  yaml('允许的路由', 'allowedRoutes', 'object'),
+], { name: 'http', port: 80, protocol: 'HTTP' });
+const routeMatches = list('匹配条件', 'matches', [
+  text('路径匹配', 'path', { type: 'group', fields: [select('类型', 'type', ['Exact', 'PathPrefix', 'RegularExpression']), text('路径', 'value')] }),
+  select('HTTP 方法', 'method', ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'CONNECT', 'OPTIONS', 'TRACE']),
+  yaml('请求头匹配', 'headers', 'array'),
+  yaml('查询参数匹配', 'queryParams', 'array'),
+], { path: { type: 'PathPrefix', value: '/' } });
+const routeBackends = list('后端引用', 'backendRefs', [
+  text('资源组', 'group'),
+  text('资源类型', 'kind'),
+  text('名称空间', 'namespace'),
+  text('后端名称', 'name', { required: true }),
+  port('服务端口', 'port'),
+  text('权重', 'weight', { type: 'number', minimum: 0 }),
+], { name: '', port: 80, weight: 1 });
+const httpRouteRules = list('路由规则', 'spec.rules', [
+  routeMatches,
+  routeBackends,
+  yaml('过滤器', 'filters', 'array'),
+  yaml('超时与重试', 'timeouts', 'object'),
+], { matches: [{ path: { type: 'PathPrefix', value: '/' } }], backendRefs: [{ name: '', port: 80, weight: 1 }] });
 const policyPorts = list('端口规则', 'ports', [select('协议', 'protocol', protocols), text('端口（数字或名称）', 'port', { type: 'int-or-string' }), port('结束端口', 'endPort')], { protocol: 'TCP' });
 const policyRules = (direction: 'from' | 'to') => [policyPorts, yaml(direction === 'from' ? '来源选择器 / IP 段' : '目标选择器 / IP 段', direction, 'array', { note: '复杂 peer 使用 YAML 列表：podSelector、namespaceSelector 或 ipBlock。未设置表示不限来源/目标。' })];
 const refs = [text('Secret 名称', 'name', { required: true })];
@@ -53,6 +85,21 @@ const fields: Record<string, NativeField[]> = {
   IngressClass: [
     text('控制器', 'spec.controller', { required: true, immutable: true, note: '创建 IngressClass 不会安装对应的控制器。' }),
     text('参数引用', 'spec.parameters', { type: 'group', fields: [text('API 组（核心组留空）', 'apiGroup'), text('资源类型', 'kind', { required: true }), text('资源名称', 'name', { required: true }), select('作用域', 'scope', ['Cluster', 'Namespace'], { note: '未设置作用域时 Kubernetes 默认为 Cluster。' }), text('命名空间', 'namespace', { required: true, when: (_value, parent) => getManifestValue(parent, ['scope']) === 'Namespace' })] }),
+  ],
+  GatewayClass: [
+    text('控制器名称', 'spec.controllerName', { required: true, immutable: true, note: '该名称由已安装的 Gateway 控制器声明；创建 GatewayClass 不会安装控制器。' }),
+    text('参数引用', 'spec.parametersRef', { type: 'group', fields: [text('API 组', 'group', { required: true }), text('资源类型', 'kind', { required: true }), text('资源名称', 'name', { required: true })] }),
+  ],
+  Gateway: [
+    text('GatewayClass', 'spec.gatewayClassName', { required: true, immutable: true }),
+    gatewayListeners,
+    yaml('地址配置', 'spec.addresses', 'array'),
+    yaml('基础设施扩展', 'spec.infrastructure', 'object'),
+  ],
+  HTTPRoute: [
+    list('父级 Gateway', 'spec.parentRefs', [text('资源组', 'group'), text('资源类型', 'kind'), text('名称空间', 'namespace'), text('Gateway 名称', 'name', { required: true }), text('监听器名称', 'sectionName'), port('端口', 'port')], { name: '' }),
+    tags('匹配域名', 'spec.hostnames'),
+    httpRouteRules,
   ],
   Endpoints: [list('地址子集', 'subsets', [list('就绪地址', 'addresses', addresses, { ip: '' }), list('未就绪地址', 'notReadyAddresses', addresses, { ip: '' }), list('端口', 'ports', endpointPorts, { port: 80, protocol: 'TCP' })], { addresses: [{ ip: '' }], ports: [{ port: 80, protocol: 'TCP' }] })],
   EndpointSlice: [

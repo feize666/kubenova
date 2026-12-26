@@ -8,7 +8,7 @@ import {
   ToolOutlined,
   UserOutlined,
 } from "@ant-design/icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
   Badge,
@@ -40,6 +40,7 @@ import { ResourceScopeFilterButton } from "@/components/resource-scope-filter-bu
 import { ResourceTable } from "@/components/resource-table";
 import type { HeadlampResourceTableColumn, HeadlampTableFilters } from "@/components/resource-table";
 import { useClusterNamespaceFilter } from "@/hooks/use-cluster-namespace-filter";
+import { useResourceEditorNavigation } from "@/hooks/use-resource-editor-navigation";
 import { readResourceFilterFromSearchParams, useSyncResourceFilterUrlState } from "@/hooks/use-resource-filter-url-state";
 import { buildTablePagination } from "@/lib/table/pagination";
 import { usePersistentTableSortState } from "@/lib/table/use-persistent-table-sort-state";
@@ -58,10 +59,23 @@ import {
 } from "@/lib/api/rbac";
 import { getClusters } from "@/lib/api/clusters";
 import { createTablePreferencesClient } from "@/lib/api/table-preferences";
-import { getDynamicResources } from "@/lib/api/resources";
+import { getDynamicResources, type DynamicResourceItem } from "@/lib/api/resources";
 import { TABLE_COL_WIDTH, getAdaptiveNameWidth } from "@/lib/table-column-widths";
 
 type RbacTableRecord = RbacListItem & { key: string };
+type NativeRbacKind = "Role" | "RoleBinding" | "ClusterRole" | "ClusterRoleBinding";
+type NativeRbacRecord = DynamicResourceItem & {
+  key: string;
+  kind: NativeRbacKind;
+  resource: "roles" | "rolebindings" | "clusterroles" | "clusterrolebindings";
+};
+
+const NATIVE_RBAC_RESOURCES = [
+  { kind: "Role", resource: "roles", namespaced: true },
+  { kind: "RoleBinding", resource: "rolebindings", namespaced: true },
+  { kind: "ClusterRole", resource: "clusterroles", namespaced: false },
+  { kind: "ClusterRoleBinding", resource: "clusterrolebindings", namespaced: false },
+] as const;
 
 const RBAC_QUERY_KEY = ["users", "rbac"] as const;
 
@@ -535,6 +549,7 @@ function kindTag(kind: string): React.ReactNode {
 export default function RbacPage() {
   const queryClient = useQueryClient();
   const { accessToken, isInitializing } = useAuth();
+  const openEditor = useResourceEditorNavigation();
   const searchParams = useSearchParams();
   const { clusterId: initialClusterId, namespace: initialNamespace, keyword: initialKeyword } =
     readResourceFilterFromSearchParams(searchParams);
@@ -577,6 +592,42 @@ export default function RbacPage() {
     () => (clustersQuery.data?.items ?? []).map((item) => ({ label: item.name, value: item.id })),
     [clustersQuery.data?.items],
   );
+  const nativeRbacQueries = useQueries({
+    queries: NATIVE_RBAC_RESOURCES.map((definition) => ({
+      queryKey: ["users", "rbac", "native", clusterId, namespace, definition.resource, accessToken],
+      queryFn: () =>
+        getDynamicResources(
+          {
+            clusterId,
+            group: "rbac.authorization.k8s.io",
+            version: "v1",
+            resource: definition.resource,
+            namespace: definition.namespaced ? namespace || undefined : undefined,
+            page: 1,
+            pageSize: 200,
+            sortBy: "name",
+            sortOrder: "asc",
+            missingAsEmpty: true,
+          },
+          accessToken ?? undefined,
+        ),
+      enabled: !isInitializing && Boolean(accessToken && clusterId),
+    })),
+  });
+  const nativeRbacRows: NativeRbacRecord[] = nativeRbacQueries.flatMap((result, index) => {
+    const definition = NATIVE_RBAC_RESOURCES[index];
+    return (result.data?.items ?? [])
+      .filter((item) => item.kind === definition.kind)
+      .map((item) => ({
+        ...item,
+        key: `${item.clusterId}:${definition.resource}:${item.namespace}:${item.name}`,
+        kind: definition.kind,
+        resource: definition.resource,
+      }));
+  });
+  const nativeRbacLoading = nativeRbacQueries.some((result) => result.isLoading);
+  const nativeRbacFetching = nativeRbacQueries.some((result) => result.isFetching);
+  const nativeRbacErrors = nativeRbacQueries.flatMap((result) => (result.error ? [result.error] : []));
   const currentQueryKey = [
     ...RBAC_QUERY_KEY,
     { clusterId, namespace, keyword, kindFilter, page, pageSize, sortBy, sortOrder },
@@ -840,6 +891,39 @@ export default function RbacPage() {
       },
     },
   ];
+  const nativeRbacColumns: Array<HeadlampResourceTableColumn<NativeRbacRecord>> = [
+    {
+      title: "名称",
+      dataIndex: "name",
+      key: "name",
+      required: true,
+      width: 280,
+      ellipsis: true,
+      render: (value: string, row) => (
+        <Typography.Link onClick={() => openEditor({ clusterId: row.clusterId, kind: row.kind, name: row.name, namespace: row.namespace || undefined, apiVersion: row.apiVersion, resource: row.resource })}>
+          {value}
+        </Typography.Link>
+      ),
+    },
+    { title: "资源类型", dataIndex: "kind", key: "kind", width: 190, render: (value: NativeRbacKind) => <OpsFilterChip tone="info">{value}</OpsFilterChip> },
+    { title: "名称空间", dataIndex: "namespace", key: "namespace", width: TABLE_COL_WIDTH.namespace, render: (value: string) => value || "集群级" },
+    { title: "更新时间", dataIndex: "updatedAt", key: "updatedAt", width: TABLE_COL_WIDTH.updateTime, render: (value?: string) => (value ? new Date(value).toLocaleString("zh-CN") : "-") },
+    {
+      title: "操作",
+      key: "actions",
+      required: true,
+      width: TABLE_COL_WIDTH.actionCompact,
+      fixed: "right",
+      render: (_, row) => (
+        <ResourceActionDropdown
+          ariaLabel={`操作 ${row.kind} ${row.name}`}
+          triggerClassName={POD_ACTION_TRIGGER_CLASS}
+          menuClassName={POD_ACTION_MENU_CLASS}
+          actions={[{ key: "edit", label: "编辑", onClick: () => openEditor({ clusterId: row.clusterId, kind: row.kind, name: row.name, namespace: row.namespace || undefined, apiVersion: row.apiVersion, resource: row.resource }) }]}
+        />
+      ),
+    },
+  ];
   const scopeFilterControl = (
     <div className="resource-workbench__scope">
       <ResourceScopeFilterButton
@@ -874,7 +958,15 @@ export default function RbacPage() {
             </span>
           }
           description="管理平台角色绑定关系，控制用户对 Kubernetes 资源的访问权限。"
-          extra={<ResourceAddButton compact={false} label="新建绑定" onClick={() => setCreateOpen(true)} aria-label="新建绑定" />}
+          extra={(
+            <Space wrap size={8}>
+              <ResourceAddButton compact={false} label="创建 Role" editorKind="Role" editorApiVersion="rbac.authorization.k8s.io/v1" editorResource="roles" aria-label="创建 Role" />
+              <ResourceAddButton compact={false} label="创建 RoleBinding" editorKind="RoleBinding" editorApiVersion="rbac.authorization.k8s.io/v1" editorResource="rolebindings" aria-label="创建 RoleBinding" />
+              <ResourceAddButton compact={false} label="创建 ClusterRole" editorKind="ClusterRole" editorApiVersion="rbac.authorization.k8s.io/v1" editorResource="clusterroles" aria-label="创建 ClusterRole" />
+              <ResourceAddButton compact={false} label="创建 ClusterRoleBinding" editorKind="ClusterRoleBinding" editorApiVersion="rbac.authorization.k8s.io/v1" editorResource="clusterrolebindings" aria-label="创建 ClusterRoleBinding" />
+              <ResourceAddButton compact={false} label="新建平台绑定" legacyCreate onClick={() => setCreateOpen(true)} aria-label="新建平台绑定" />
+            </Space>
+          )}
         />
 
         <Space className="resource-workbench__content" orientation="vertical" size={12} style={{ width: "100%" }}>
@@ -894,6 +986,46 @@ export default function RbacPage() {
           </Row>
 
           <RoleCards />
+
+          <OpsSurface
+            variant="raised"
+            padding="sm"
+            title="集群原生 RBAC 资源"
+            actions={(
+              <Space size={8} wrap>
+                {scopeFilterControl}
+                <OpsIconActionButton icon={<ReloadOutlined />} loading={nativeRbacFetching} disabled={!clusterId} onClick={() => void Promise.all(nativeRbacQueries.map((result) => result.refetch()))}>
+                  刷新
+                </OpsIconActionButton>
+              </Space>
+            )}
+          >
+            <Space orientation="vertical" size={12} style={{ width: "100%" }}>
+              <Typography.Text type="secondary">
+                直接读取所选集群中的 Role、RoleBinding、ClusterRole 与 ClusterRoleBinding；平台绑定记录在下方独立管理。
+              </Typography.Text>
+              {nativeRbacErrors.length > 0 ? (
+                <Alert
+                  className="identity-resource-state-alert"
+                  type="error"
+                  showIcon
+                  title="部分原生 RBAC 资源读取失败"
+                  description={nativeRbacErrors.map((error) => (error instanceof Error ? error.message : "读取失败")).join("；")}
+                />
+              ) : null}
+              <ResourceTable<NativeRbacRecord>
+                rowKey="key"
+                tableKey="users.rbac.native"
+                columns={nativeRbacColumns}
+                dataSource={nativeRbacRows}
+                loading={{ spinning: nativeRbacLoading, description: "原生 RBAC 资源加载中..." }}
+                pagination={false}
+                showToolbar={false}
+                viewportScroll={false}
+                emptyDescription={clusterId ? "所选集群中暂无原生 RBAC 资源" : "请先选择集群"}
+              />
+            </Space>
+          </OpsSurface>
 
           {/* 错误提示 */}
           {!isInitializing && !accessToken ? (

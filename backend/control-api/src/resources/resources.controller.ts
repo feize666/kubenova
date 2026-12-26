@@ -161,6 +161,37 @@ export class ResourcesController {
     return this.resourcesService.getConfigReferences(clusterId, namespace, kind);
   }
 
+  @Get('editor/namespace-policies')
+  async namespaceResourcePolicies(
+    @Req() req: ResourcesRequest,
+    @Query() query: { clusterId?: string; namespace?: string },
+  ) {
+    const clusterId =
+      typeof query.clusterId === 'string' ? query.clusterId.trim() : '';
+    const namespace =
+      typeof query.namespace === 'string' ? query.namespace.trim() : '';
+    if (!clusterId || !namespace) {
+      throw new BadRequestException('clusterId 与 namespace 不能为空');
+    }
+    await this.clusterAccessService.assertCanRead(req.user?.user, clusterId);
+    await this.authorizeEditorScope(
+      req,
+      clusterId,
+      { kind: 'LimitRange', namespace, namespaced: true },
+      false,
+    );
+    await this.authorizeEditorScope(
+      req,
+      clusterId,
+      { kind: 'ResourceQuota', namespace, namespaced: true },
+      false,
+    );
+    return this.resourcesService.getNamespaceResourcePolicies(
+      clusterId,
+      namespace,
+    );
+  }
+
   @Post('editor/validate-tls')
   async validateTls(@Req() req: ResourcesRequest, @Body() body: { clusterId?: string; namespace?: string; certificate?: string; privateKey?: string }) {
     const clusterId = typeof body?.clusterId === 'string' ? body.clusterId.trim() : '';

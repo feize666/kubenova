@@ -45,7 +45,7 @@ import {
   updateConfig,
   type ConfigResourceItem,
 } from "@/lib/api/configs";
-import { applyResourceYaml, getDynamicResourceDetail, type ResourceDetailRequest, type ResourceIdentity } from "@/lib/api/resources";
+import { applyResourceYaml, getDynamicResourceDetail, type ResourceIdentity } from "@/lib/api/resources";
 import { getClusters } from "@/lib/api/clusters";
 import { ResourceScopeFilterButton } from "@/components/resource-scope-filter-button";
 import { ResourceAddButton } from "@/components/resource-add-button";
@@ -337,26 +337,6 @@ export default function SecretsPage() {
     });
   };
 
-  const handleOpenCreate = () => {
-    setEditingTarget(null);
-    setSecretValuesVisible(false);
-    const nextClusterId = clusterId || clusterOptions[0]?.value || "";
-    const nextNamespace = namespace || "default";
-    form.resetFields();
-    form.setFieldsValue({
-      clusterId: nextClusterId,
-      namespace: nextNamespace,
-      type: "Opaque",
-      entries: [{ key: "", value: "" }],
-      labelEntries: [{ key: "", value: "" }],
-    });
-    setCreateMode("form");
-    setCreateYaml("");
-    setCreateYamlClusterId(nextClusterId);
-    setCreateYamlNamespace(nextNamespace);
-    setModalOpen(true);
-  };
-
   const handleOpenEdit = async (row: ConfigResourceItem) => {
     if (!accessToken) {
       return;
@@ -599,7 +579,7 @@ export default function SecretsPage() {
           <div className="workload-workbench__table-zone">
             <ResourceTable<ConfigResourceItem>
               queryState={listQuery}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建Secret" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" title="使用 YAML 创建Secret" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建Secret" editorKind="Secret" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="Secret" editorMode="yaml" title="使用 YAML 创建Secret" /></>}
               bordered
               tableKey="configs.secrets"
               rowKey="id"

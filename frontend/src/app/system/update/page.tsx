@@ -232,7 +232,7 @@ function ReleaseCenter({ accessToken }: { accessToken: string }) {
       {status?.installStatus === "installed" && <Alert type="success" showIcon title="升级完成" description={`当前运行版本：${status.runningVersion}`} />}
       {status?.installStatus === "failed" && <Alert type="error" showIcon title="升级失败" description={status.installProgress?.message ?? "执行器已终止任务，可查看审计记录后重试或回滚。"} />}
     </OpsSurface>
-    <Drawer title="更新执行设置" open={settingsOpen} onClose={() => setSettingsOpen(false)} width={560} destroyOnHidden>
+    <Drawer title="更新执行设置" open={settingsOpen} onClose={() => setSettingsOpen(false)} size="large" destroyOnHidden>
       <Form form={settingsForm} layout="vertical" onFinish={saveSettings} initialValues={{ backupTargets: [{ id: "primary", name: "主备份", type: "local", location: "" }], migrationTargets: [{ id: "primary-test", name: "迁移试跑", type: "local", connection: "" }], registry: { defaultPrefix: "", components: {}, imagePullSecretName: null } }}>
         <Form.Item label="备份目标名称" name={["backupTargets", 0, "name"]} rules={[{ required: true }]}><Input /></Form.Item>
         <Form.Item label="备份方式" name={["backupTargets", 0, "type"]} rules={[{ required: true }]}><Select options={[{ value: "local", label: "本机目录" }, { value: "s3", label: "S3 兼容对象存储" }]} /></Form.Item>

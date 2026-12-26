@@ -30,10 +30,10 @@ import type {
   HeadlampTableFilters,
 } from "@/lib/table";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/components/auth-context";
 import { ClusterSelect } from "@/components/cluster-select";
-import { useClusterWorkspaceHref, useOptionalClusterWorkspace } from "@/components/cluster-workspace-context";
+import { useOptionalClusterWorkspace } from "@/components/cluster-workspace-context";
 import { ResourceTable } from "@/components/resource-table";
 import { createTablePreferencesClient } from "@/lib/api/table-preferences";
 import {
@@ -65,7 +65,6 @@ import {
   type WorkloadListItem,
 } from "@/lib/api/workloads";
 import {
-  type ResourceDetailRequest,
   type ResourceIdentity,
 } from "@/lib/api/resources";
 import { getClusters } from "@/lib/api/clusters";
@@ -139,9 +138,7 @@ interface ScaleConvergenceViewState {
 export default function ReplicaSetsPage() {
   const openEditor = useResourceEditorNavigation();
   const workspace = useOptionalClusterWorkspace();
-  const createWorkloadHref = useClusterWorkspaceHref("/workloads/create?kind=ReplicaSet");
   const { message } = App.useApp();
-  const router = useRouter();
   const searchParams = useSearchParams();
   const {
     clusterId: initialClusterId,
@@ -794,7 +791,7 @@ export default function ReplicaSetsPage() {
                 resetPage();
               }}
               toolbarExtra={scopeFilterControl}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建ReplicaSet" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" aria-label="使用 YAML 创建ReplicaSet" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建ReplicaSet" editorKind="ReplicaSet" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="ReplicaSet" editorMode="yaml" aria-label="使用 YAML 创建ReplicaSet" /></>}
               sort={{ sortBy, sortOrder }}
               columns={columns}
               onResourceNavigate={(request) => setDetailTarget(request)}

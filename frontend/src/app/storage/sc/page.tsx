@@ -52,7 +52,7 @@ import {
   type CreateStorageResourcePayload,
   type StorageResource,
 } from "@/lib/api/storage";
-import { applyResourceYaml, type ResourceDetailRequest, type ResourceIdentity } from "@/lib/api/resources";
+import { applyResourceYaml, type ResourceIdentity } from "@/lib/api/resources";
 import { getClusters } from "@/lib/api/clusters";
 import { createTablePreferencesClient } from "@/lib/api/table-preferences";
 import { ResourceClusterNamespaceFilters } from "@/components/resource-cluster-namespace-filters";
@@ -91,23 +91,6 @@ function getTextFilter(filters: HeadlampTableFilters, key: string) {
 
 function textMatches(value: unknown, filterValue: string) {
   return !filterValue || String(value ?? "").toLowerCase().includes(filterValue);
-}
-
-function readSpecString(resource: StorageResource, key: string) {
-  if (!resource.spec || typeof resource.spec !== "object" || Array.isArray(resource.spec)) {
-    return "";
-  }
-  const value = resource.spec[key];
-  return typeof value === "string" ? value : "";
-}
-
-function readAllowVolumeExpansion(resource: StorageResource) {
-  return Boolean(
-    resource.spec &&
-      typeof resource.spec === "object" &&
-      !Array.isArray(resource.spec) &&
-      (resource.spec as { allowVolumeExpansion?: boolean }).allowVolumeExpansion,
-  );
 }
 
 export default function StorageClassPage() {
@@ -302,17 +285,6 @@ export default function StorageClassPage() {
       void message.error(err instanceof Error ? err.message : "更新失败，请重试");
     },
   });
-
-  const handleOpenEdit = (row: StorageResource) => {
-    setEditTarget(row);
-    editForm.setFieldsValue({
-      name: row.name,
-      provisioner: readSpecString(row, "provisioner"),
-      bindingMode: row.bindingMode ?? readSpecString(row, "volumeBindingMode"),
-      reclaimPolicy: readSpecString(row, "reclaimPolicy"),
-      allowVolumeExpansion: readAllowVolumeExpansion(row) ? "true" : "false",
-    });
-  };
 
   const handleEditSubmit = async () => {
     let values: ScEditFormValues;
@@ -601,7 +573,7 @@ export default function StorageClassPage() {
           <div className="workload-workbench__table-zone">
             <ResourceTable<StorageResource>
               queryState={listQuery}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建StorageClass" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" aria-label="使用 YAML 创建StorageClass" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建StorageClass" editorKind="StorageClass" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="StorageClass" editorMode="yaml" aria-label="使用 YAML 创建StorageClass" /></>}
               rowKey="id"
               columns={columns}
               onResourceNavigate={(request) => setDetailTarget(request)}

@@ -44,7 +44,7 @@ import {
   type CreateNetworkResourcePayload,
   type NetworkResource,
 } from "@/lib/api/network";
-import { applyResourceYaml, type ResourceDetailRequest, type ResourceIdentity } from "@/lib/api/resources";
+import { applyResourceYaml, type ResourceIdentity } from "@/lib/api/resources";
 import { useClusterNamespaceFilter } from "@/hooks/use-cluster-namespace-filter";
 import { readResourceFilterFromSearchParams, useSyncResourceFilterUrlState } from "@/hooks/use-resource-filter-url-state";
 
@@ -505,7 +505,7 @@ export default function EndpointSlicesPage() {
           <div className="workload-workbench__table-zone">
             <ResourceTable<EndpointSliceResource>
               queryState={{data,isLoading,isError,error,isFetching:queryIsFetching}}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建EndpointSlice" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" aria-label="使用 YAML 创建EndpointSlice" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建EndpointSlice" editorKind="EndpointSlice" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="EndpointSlice" editorMode="yaml" aria-label="使用 YAML 创建EndpointSlice" /></>}
               rowKey="id"
               columns={columns}
               onResourceNavigate={(request) => setDetailTarget(request)}

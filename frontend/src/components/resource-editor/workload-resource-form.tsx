@@ -1,15 +1,20 @@
 "use client";
 
-import { createContext, useContext, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { Alert, Button, Card, Form, Input, InputNumber, Modal, Select, Space, Tabs, Tag, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/api/client";
 import { getStorageResources } from "@/lib/api/storage";
 import styles from "./resource-editor-page.module.css";
+import { MetadataKeyValueEditor } from "./metadata-key-value-editor";
+import { ResourceRequirementsEditor } from "./resource-requirements-editor";
+import { NamespaceResourcePolicyContext } from "./namespace-resource-policy-context";
+import type { ResourceRequirements } from "./resource-requirements-editor";
+import { reconcileWorkloadRowIdentities, type WorkloadRowIdentity } from "./workload-create-model";
 import type { ResourceFormProps } from "@/lib/resource-editor";
 import {
   ACTION_TYPES, ENV_SOURCES, VOLUME_TYPES, createWorkloadEditor, moveWorkloadItem,
-  parseAdvancedWorkloadObject, parseWorkloadPort, renameWorkloadKey, switchAction,
+  parseAdvancedWorkloadObject, parseWorkloadPort, switchAction,
   switchEnvFrom, switchEnvSource, switchVolume, workloadList, workloadObject,
   switchSeccomp, switchToleration, copyWorkloadContainer,
   workloadPodPath, type WorkloadEditor, type WorkloadPath,
@@ -90,27 +95,20 @@ function Items({ editor, path, label, create, children }: FieldProps & {
   create: () => unknown; children: (path: WorkloadPath, index: number) => ReactNode;
 }) {
   const items = workloadList(editor.read(path));
-  // Preserve component/draft identity during array moves and immutable item edits.
-  const identities = useRef<{ item: unknown; id: number }[]>([]);
-  const counter = useRef(0);
-  const previous = identities.current;
-  const used = new Set<number>();
-  const matched = items.map(item => {
-    const match = previous.find(entry => entry.item === item && !used.has(entry.id));
-    if (match) used.add(match.id);
-    return match;
-  });
-  const current = items.map((item, index) => {
-    const old = matched[index] ?? (previous[index] && !used.has(previous[index].id) ? previous[index] : undefined);
-    if (old) used.add(old.id);
-    return { item, id: old?.id ?? ++counter.current };
-  });
-  identities.current = current;
+  const [identityState, setIdentityState] = useState<{ source: unknown[]; rows: WorkloadRowIdentity[]; nextId: number }>(() => ({
+    source: items,
+    ...reconcileWorkloadRowIdentities(items.map((item) => ({ item })), [], 0),
+  }));
+  const changed = identityState.source !== items;
+  const current = changed
+    ? reconcileWorkloadRowIdentities(items.map((item) => ({ item })), identityState.rows, identityState.nextId)
+    : identityState;
+  if (changed) setIdentityState({ ...current, source: items });
   const reason = editor.reason(path);
   const [removed, setRemoved] = useState<{index: number; item: unknown} | null>(null);
   return <Card size="small" title={label} style={{ marginBottom: 16 }}>
     {reason && <Typography.Paragraph type="secondary">{reason}</Typography.Paragraph>}
-    {items.map((_, index) => <Card size="small" key={current[index].id} title={`${label} ${index + 1}`} style={{ marginBottom: 12 }}
+    {items.map((_, index) => <Card size="small" key={current.rows[index].id} title={`${label} ${index + 1}`} style={{ marginBottom: 12 }}
       extra={<Space>
         <Button aria-label={`${label} ${index + 1} 上移`} disabled={!!reason || index === 0}
           onClick={() => editor.update(path, old => moveWorkloadItem(old, index, -1))}>上移</Button>
@@ -129,29 +127,24 @@ function Strings(props: FieldProps) {
     <Field editor={props.editor} path={path} label={`${props.label} ${index + 1} 值`} preserveEmpty />}</Items>;
 }
 
-function MapFields({ editor, path, label }: FieldProps) {
-  const [error, setError] = useState("");
-  const [pending, setPending] = useState(false);
-  const entries = Object.entries(workloadObject(editor.read(path)));
+function MapFields({ editor, path, label, managedKeys = [] }: FieldProps & { managedKeys?: string[] }) {
   const reason = editor.reason(path);
-  return <Card data-resource-editor-pending={pending || !!error ? "true" : undefined} size="small" title={label} style={{ marginBottom: 16 }}>
+  const values = workloadObject(editor.read(path)) as Record<string, string>;
+  const managed = Object.fromEntries(Object.entries(values).filter(([key]) => managedKeys.includes(key)));
+  const editable = Object.fromEntries(Object.entries(values).filter(([key]) => !managedKeys.includes(key)));
+  return <Card size="small" title={label} style={{ marginBottom: 16 }}>
     {reason && <Typography.Paragraph type="secondary">{reason}</Typography.Paragraph>}
-    {error && <Alert type="error" title={error} />}
-    {entries.map(([key]) => <Space key={key} align="start" wrap>
-      <Input aria-label={`${label} 键 ${key}`} defaultValue={key} disabled={!!reason}
-        onChange={() => setPending(true)}
-        onBlur={event => {
-          try { editor.update(path, old => renameWorkloadKey(old, key, event.target.value)); setError(""); setPending(false); }
-          catch (failure) { setError((failure as Error).message); }
-        }} />
-      <Field editor={editor} path={[...path, key]} label={`${label} 值 ${key}`} />
-      <Button danger disabled={!!reason} onClick={() => { editor.write([...path, key], undefined); setError(""); setPending(false); }}>删除 {key}</Button>
-    </Space>)}
-    <Button disabled={!!reason} onClick={() => {
-      let key = "key";
-      while (Object.hasOwn(workloadObject(editor.read(path)), key)) key += "-new";
-      editor.write([...path, key], "");
-    }}>添加{label}</Button>
+    {managedKeys.length > 0 && <Typography.Text type="secondary">系统自动维护：{managedKeys.join("、")}</Typography.Text>}
+    <MetadataKeyValueEditor
+      label={label}
+      valueMode={/标签|选择器/.test(label) ? "label" : "free"}
+      value={editable}
+      disabled={!!reason}
+      onChange={next => {
+        const merged = { ...managed, ...next };
+        editor.write(path, Object.keys(merged).length ? merged : undefined);
+      }}
+    />
   </Card>;
 }
 
@@ -265,10 +258,12 @@ function Container({ editor, path }: { editor: WorkloadEditor; path: WorkloadPat
           <Field editor={editor} path={[...row, source, "optional"]} label="批量引用可选" kind="boolean" /></>;
       }}
     </Items>
-    <Card size="small" title="资源配额（CPU 如 250m，内存如 256Mi）" style={{ marginBottom: 16 }}>
-      {["requests", "limits"].map(bound => ["cpu", "memory", "ephemeral-storage"].map(key =>
-        <Field key={`${bound}-${key}`} editor={editor} path={[...path, "resources", bound, key]} label={`${bound} ${key}`} />))}
-    </Card>
+    <ResourceRequirementsEditor
+      title="容器资源限制"
+      value={workloadObject(editor.read([...path, "resources"])) as ResourceRequirements}
+      disabled={!!editor.reason([...path, "resources"])}
+      onChange={next => editor.write([...path, "resources"], next)}
+    />
     <AdvancedSection title="健康检查">{[["livenessProbe", "存活探针"], ["readinessProbe", "就绪探针"], ["startupProbe", "启动探针"]].map(([key, label]) =>
       <Action key={key} editor={editor} path={[...path, key]} label={label} />)}</AdvancedSection>
     <Items editor={editor} path={[...path, "volumeMounts"]} label="卷挂载" create={() => ({ name: "", mountPath: "" })}>
@@ -317,22 +312,24 @@ function Volumes({ editor, path }: { editor: WorkloadEditor; path: WorkloadPath 
 
 function ContainerTabs({editor, pod}: {editor: WorkloadEditor; pod: WorkloadPath}) {
   const [active, setActive] = useState<string>();
-  const identities = useRef<Array<{item: unknown; id: string; kind: string}>>([]);
-  const counter = useRef(0);
-  const used = new Set<string>();
-  const rows = ["containers", "initContainers"].flatMap(kind => workloadList(editor.read([...pod, kind])).map((item, index) => ({kind, item, index})));
-  const identified = rows.map(row => {
-    let prior = identities.current.find(entry => entry.kind === row.kind && entry.item === row.item && !used.has(entry.id));
-    if (prior) used.add(prior.id);
-    return {...row, id: prior?.id};
-  }).map((row, position) => {
-    const fallback = identities.current[position];
-    const id = row.id ?? (fallback?.kind === row.kind && !used.has(fallback.id) ? fallback.id : `container-${++counter.current}`);
-    used.add(id);
-    return {...row, id};
-  });
-  identities.current = identified;
-  const current = identified.find(row => row.id === active) ?? identified[0];
+  const containerItems = workloadList(editor.read([...pod, "containers"]));
+  const initItems = workloadList(editor.read([...pod, "initContainers"]));
+  const source = [containerItems, initItems] as const;
+  const rows = [
+    ...containerItems.map((item, index) => ({ kind: "containers", item, index })),
+    ...initItems.map((item, index) => ({ kind: "initContainers", item, index })),
+  ];
+  const [identityState, setIdentityState] = useState<{ source: readonly unknown[][]; rows: WorkloadRowIdentity[]; nextId: number }>(() => ({
+    source,
+    ...reconcileWorkloadRowIdentities(rows.map((row) => ({ item: row.item, group: row.kind })), [], 0),
+  }));
+  const changed = identityState.source[0] !== containerItems || identityState.source[1] !== initItems;
+  const reconciled = changed
+    ? reconcileWorkloadRowIdentities(rows.map((row) => ({ item: row.item, group: row.kind })), identityState.rows, identityState.nextId)
+    : identityState;
+  if (changed) setIdentityState({ ...reconciled, source });
+  const identified = rows.map((row, index) => ({ ...row, id: reconciled.rows[index].id }));
+  const current = identified.find(row => String(row.id) === active) ?? identified[0];
   function add(kind: string) {
     const path = [...pod, kind];
     const names = new Set(rows.map(row => workloadObject(row.item).name));
@@ -346,11 +343,11 @@ function ContainerTabs({editor, pod}: {editor: WorkloadEditor; pod: WorkloadPath
       <Button disabled={!!editor.reason([...pod, "containers"])} onClick={() => add("containers")}>添加运行容器</Button>
       <Button disabled={!!editor.reason([...pod, "initContainers"])} onClick={() => add("initContainers")}>添加 Init 容器</Button>
     </Space></div>
-    <Tabs activeKey={current?.id} onChange={setActive} items={identified.map(row => {
+    <Tabs activeKey={current ? String(current.id) : undefined} onChange={setActive} items={identified.map(row => {
       const container = workloadObject(row.item);
       const path = [...pod, row.kind, row.index];
       const error = !container.name || !container.image;
-      return {key: row.id, forceRender: true, label: <Space size={6}>{row.kind === "initContainers" && <Tag>Init</Tag>}{text(container.name) || "未命名容器"}{error && <Tag color="error">待完善</Tag>}</Space>,
+      return {key: String(row.id), forceRender: true, label: <Space size={6}>{row.kind === "initContainers" && <Tag>Init</Tag>}{text(container.name) || "未命名容器"}{error && <Tag color="error">待完善</Tag>}</Space>,
         children: <div><div className={styles.containerActions}><Button disabled={!!editor.reason([...pod, row.kind])} onClick={() => editor.update([...pod, row.kind], old => copyWorkloadContainer(old, row.index))}>复制容器</Button>
           <Button danger disabled={!!editor.reason([...pod, row.kind]) || row.kind === "containers" && workloadList(editor.read([...pod, "containers"])).length <= 1}
             onClick={() => Modal.confirm({title: "删除容器配置", content: `删除 ${text(container.name) || "未命名容器"} 的全部配置？`, okText: "删除容器", cancelText: "取消", okButtonProps: {danger: true}, autoFocusButton: "cancel", onOk: () => editor.write(path, undefined)})}>删除容器</Button></div>
@@ -360,7 +357,7 @@ function ContainerTabs({editor, pod}: {editor: WorkloadEditor; pod: WorkloadPath
   </div>;
 }
 
-export function WorkloadResourceForm({ value, onChange, mode, disabled = false, step = 0, clusterId, token, lockContext = false }: ResourceFormProps & {clusterId?: string; token?: string; lockContext?: boolean}) {
+export function WorkloadResourceForm({ value, onChange, mode, disabled = false, step = 0, clusterId, token, lockContext = false, guidedCreate = false }: ResourceFormProps & {clusterId?: string; token?: string; lockContext?: boolean; guidedCreate?: boolean}) {
   if (!["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "CronJob", "Pod"].includes(value.kind)) return null;
   const editor = createWorkloadEditor(value, onChange, mode, disabled);
   const pod = workloadPodPath(value.kind);
@@ -372,15 +369,17 @@ export function WorkloadResourceForm({ value, onChange, mode, disabled = false, 
     {step === 0 && <>
       <Field editor={contextEditor} path={["metadata", "name"]} label="资源名称" />
       <Field editor={contextEditor} path={["metadata", "namespace"]} label="命名空间" />
-      <MapFields editor={editor} path={["metadata", "labels"]} label="资源标签" />
-      <MapFields editor={editor} path={["metadata", "annotations"]} label="资源注解" />
+      {!guidedCreate && <>
+        <MapFields editor={editor} path={["metadata", "labels"]} label="资源标签" />
+        <MapFields editor={editor} path={["metadata", "annotations"]} label="资源注解" />
+      </>}
       {["Deployment", "StatefulSet", "ReplicaSet"].includes(value.kind) && <Field editor={editor} path={["spec", "replicas"]} label="副本数" kind="number" />}
-      {value.kind !== "Pod" && <MapFields editor={editor} path={[...template, "metadata", "labels"]} label="Pod 模板标签" />}
-      {["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"].includes(value.kind) && <>
+      {!guidedCreate && value.kind !== "Pod" && <MapFields editor={editor} path={[...template, "metadata", "labels"]} label="Pod 模板标签" />}
+      {!guidedCreate && ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"].includes(value.kind) && <>
         <Alert type="info" title="选择器必须匹配 Pod 模板标签；编辑时选择器不可修改。" />
         <MapFields editor={editor} path={["spec", "selector", "matchLabels"]} label="选择器标签" />
       </>}
-      {value.kind === "StatefulSet" && <Field editor={editor} path={["spec", "serviceName"]} label="无头 Service 名称" />}
+      {!guidedCreate && value.kind === "StatefulSet" && <Field editor={editor} path={["spec", "serviceName"]} label="无头 Service 名称" />}
       {value.kind === "CronJob" && <>
         <Field editor={editor} path={["spec", "schedule"]} label="Cron 调度表达式" />
         <Field editor={editor} path={["spec", "timeZone"]} label="调度时区" />
@@ -396,9 +395,24 @@ export function WorkloadResourceForm({ value, onChange, mode, disabled = false, 
         <Field editor={editor} path={[...job, "suspend"]} label="暂停 Job" kind="boolean" />
       </>}
     </>}
-    {step === 1 && <ContainerTabs editor={editor} pod={pod}/>}
+    {step === 1 && <>
+      <NamespaceResourcePolicyContext clusterId={clusterId} namespace={value.metadata.namespace} token={token} manifest={value}/>
+      <ContainerTabs editor={editor} pod={pod}/>
+    </>}
     {step === 2 && <>
-      <Volumes editor={editor} path={[...pod, "volumes"]} />
+      {!guidedCreate && <Volumes editor={editor} path={[...pod, "volumes"]} />}
+      {guidedCreate && <>
+        <MapFields editor={contextEditor} path={["metadata", "labels"]} label="资源标签" managedKeys={["app"]} />
+        <MapFields editor={contextEditor} path={["metadata", "annotations"]} label="资源注解" />
+        {value.kind !== "Pod" && <MapFields editor={contextEditor} path={[...template, "metadata", "labels"]} label="Pod 模板标签" managedKeys={["app"]} />}
+      </>}
+      <ResourceRequirementsEditor
+        title="Pod 级资源限制"
+        description="可选；需目标 Kubernetes 版本及准入策略支持 Pod 级资源设置。"
+        value={workloadObject(editor.read([...pod, "resources"])) as ResourceRequirements}
+        disabled={!!editor.reason([...pod, "resources"])}
+        onChange={next => editor.write([...pod, "resources"], next)}
+      />
       <Field editor={editor} path={[...pod, "serviceAccountName"]} label="服务账号" />
       <Field editor={editor} path={[...pod, "automountServiceAccountToken"]} label="自动挂载服务账号令牌" kind="boolean" />
       <Items editor={editor} path={[...pod, "imagePullSecrets"]} label="镜像拉取 Secret" create={() => ({ name: "" })}>

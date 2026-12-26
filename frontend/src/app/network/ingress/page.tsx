@@ -38,7 +38,7 @@ import {
 } from "@/lib/api/network";
 import { TABLE_COL_WIDTH, getAdaptiveNameWidth } from "@/lib/table-column-widths";
 import { useAntdTableSortPagination, type HeadlampResourceTableColumn, type HeadlampTableFilters } from "@/lib/table";
-import { applyResourceYaml, type ResourceDetailRequest, type ResourceIdentity } from "@/lib/api/resources";
+import { applyResourceYaml, type ResourceIdentity } from "@/lib/api/resources";
 import { getClusters } from "@/lib/api/clusters";
 import { createTablePreferencesClient } from "@/lib/api/table-preferences";
 import { getClusterDisplayName } from "@/lib/cluster-display-name";
@@ -301,19 +301,6 @@ export default function IngressPage() {
     },
   });
 
-  const handleOpenCreate = () => {
-    setEditingItem(null);
-    const nextClusterId = clusterId || clusterOptions[0]?.value || "";
-    const nextNamespace = namespace || "default";
-    form.resetFields();
-    form.setFieldsValue({ clusterId: nextClusterId, namespace: nextNamespace, path: "/" });
-    setCreateMode("form");
-    setCreateYaml("");
-    setCreateYamlClusterId(nextClusterId);
-    setCreateYamlNamespace(nextNamespace);
-    setModalOpen(true);
-  };
-
   const handleOpenEdit = (item: IngressResource) => {
     const firstRule = item.spec?.rules?.[0];
     const firstPath = firstRule?.http?.paths?.[0];
@@ -572,7 +559,7 @@ export default function IngressPage() {
           <div className="workload-workbench__table-zone">
             <ResourceTable<IngressResource>
               queryState={{data,isLoading,isError,error,isFetching:queryIsFetching}}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建Ingress" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" title="使用 YAML 创建Ingress" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建Ingress" editorKind="Ingress" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="Ingress" editorMode="yaml" title="使用 YAML 创建Ingress" /></>}
               rowKey="id"
               columns={columns}
               onResourceNavigate={(request) => setDetailTarget(request)}

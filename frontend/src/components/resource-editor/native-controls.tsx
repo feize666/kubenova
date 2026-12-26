@@ -7,6 +7,7 @@ import { commitMapRows, isRecord, parseAdvancedValue } from './native-model';
 import type { MapRow } from './native-model';
 import { reconcileMapState, reconcileAdvancedState } from './native-control-state';
 import styles from './native-form.module.css';
+import { MetadataKeyValueEditor } from './metadata-key-value-editor';
 
 export function NativeMapInput({ value, onChange, disabled = false, sensitive = false, label }: {
   value: unknown; onChange: (value: unknown) => void; disabled?: boolean; sensitive?: boolean; label: string;
@@ -22,6 +23,13 @@ export function NativeMapInput({ value, onChange, disabled = false, sensitive = 
   if (reconciled !== state) setState(reconciled);
   const malformed = value !== undefined && (!isRecord(value) || Object.values(value).some(item => typeof item !== 'string'));
   if (malformed) return <Alert type="warning" title="当前键值不是字符串映射，已保留原值；请使用 YAML 编辑。" />;
+  if (!sensitive) return <MetadataKeyValueEditor
+    label={label}
+    valueMode={/标签|label/i.test(label) ? "label" : "free"}
+    value={isRecord(value) ? value as Record<string, string> : {}}
+    disabled={disabled}
+    onChange={onChange}
+  />;
   const change = (rows: MapRow[]) => {
     if (disabled) return;
     setRemovedRows(null);

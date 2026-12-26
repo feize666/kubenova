@@ -484,7 +484,7 @@ export default function NamespacesPage() {
           <div className="resource-workbench__table-zone">
             <ResourceTable<NamespaceListItem>
               queryState={namespacesQuery}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建名称空间" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" title="使用 YAML 创建名称空间" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建名称空间" editorKind="Namespace" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="Namespace" editorMode="yaml" title="使用 YAML 创建名称空间" /></>}
               rowKey="id"
               columns={columns}
               onResourceNavigate={(request) => setDetailTarget(request)}

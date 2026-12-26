@@ -21,7 +21,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Pagination, Space, Typography, message } from "antd";
 import type { MenuProps, TableProps } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import {
   createContext,
   useCallback,
@@ -500,12 +500,9 @@ function textMatches(value: unknown, filterValue: string) {
 
 export default function PodsPage() {
   const openEditor = useResourceEditorNavigation();
-  const router = useRouter();
   const [runtimeTarget,setRuntimeTarget]=useState<{mode:'logs'|'terminal';podName:string;query:URLSearchParams}|null>(null);
   const workspace = useOptionalClusterWorkspace();
   const podsReturnHref = useClusterWorkspaceHref(POD_PATH);
-  const logsHref = useClusterWorkspaceHref("/logs");
-  const terminalHref = useClusterWorkspaceHref("/terminal");
   const searchParams = useSearchParams();
   const {
     clusterId: initialClusterId,
@@ -1066,10 +1063,8 @@ export default function PodsPage() {
       handleDelete,
       openEditor,
       setDetailTarget,
-      logsHref,
       nameWidth,
-      router,
-      terminalHref,
+      role,
       workspace?.clusterId,
     ],
   );
@@ -1171,7 +1166,7 @@ export default function PodsPage() {
                 filters={tableFilters}
                 onFiltersChange={handleFiltersChange}
               toolbarExtra={scopeFilterControl}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建Pod" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" aria-label="使用 YAML 创建Pod" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" aria-label="创建Pod" editorKind="Pod" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="Pod" editorMode="yaml" aria-label="使用 YAML 创建Pod" /></>}
                 sort={sortState}
                 loading={loadingState}
                 onChange={handleResourceTableChange}

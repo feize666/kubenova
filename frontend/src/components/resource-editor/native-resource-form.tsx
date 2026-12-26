@@ -1,7 +1,7 @@
 "use client";
 
 import { Alert, Button, Collapse, Form, Input, InputNumber, Select, Space, Switch, Typography, theme } from 'antd';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { getManifestValue } from '@/lib/resource-editor';
 import type { ResourceFormProps } from '@/lib/resource-editor';
@@ -21,10 +21,16 @@ export function NativeResourceForm({ value, onChange, mode, disabled = false, cl
   const [removed, setRemoved] = useState<{ path: FieldPath; rows: unknown[] } | null>(null);
   const kind = nativeKind(value.kind);
   const references = useNativeReferences(kind, value, clusterId, accessToken);
-  const defaults = references.classes.data?.items.filter(item => item.isDefault) ?? [];
+  const defaults = useMemo(() => references.classes.data?.items.filter(item => item.isDefault) ?? [], [references.classes.data?.items]);
+  const defaultClassAttempt = useRef('');
   useEffect(() => {
-    if (kind === 'Ingress' && mode === 'create' && !disabled && getManifestValue(value, ['spec', 'ingressClassName']) === undefined && defaults.length === 1) onChange(updateNativeField(value, ['spec', 'ingressClassName'], defaults[0].name, mode));
-  }, [kind, mode, disabled, references.classes.data]); // Only prefill when candidates are first loaded, never after an explicit clear.
+    const contextKey = `${clusterId ?? ''}/${value.metadata.namespace ?? ''}`;
+    if (kind !== 'Ingress' || mode !== 'create' || disabled || defaults.length !== 1 || defaultClassAttempt.current === contextKey) return;
+    defaultClassAttempt.current = contextKey;
+    if (getManifestValue(value, ['spec', 'ingressClassName']) === undefined) {
+      onChange(updateNativeField(value, ['spec', 'ingressClassName'], defaults[0].name, mode));
+    }
+  }, [clusterId, defaults, disabled, kind, mode, onChange, value]); // One attempt per scope; an explicit clear is never overwritten.
   if (!supportsNativeResourceForm(kind)) return <Alert type="info" title="该资源使用 CRD Schema 表单或 YAML 编辑器" />;
   const update = (path: FieldPath, next: unknown) => {
     if (disabled) return;

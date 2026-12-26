@@ -46,7 +46,7 @@ import {
   updateConfig,
   type ConfigResourceItem,
 } from "@/lib/api/configs";
-import { applyResourceYaml, getDynamicResourceDetail, type ResourceDetailRequest, type ResourceIdentity } from "@/lib/api/resources";
+import { applyResourceYaml, getDynamicResourceDetail, type ResourceIdentity } from "@/lib/api/resources";
 import { getClusters } from "@/lib/api/clusters";
 import { ResourceScopeFilterButton } from "@/components/resource-scope-filter-button";
 import { ResourceAddButton } from "@/components/resource-add-button";
@@ -343,24 +343,6 @@ export default function ConfigMapsPage() {
     path: "/configs/configmaps",
   });
 
-  const handleOpenCreate = () => {
-    setEditingTarget(null);
-    const nextClusterId = clusterId || clusterOptions[0]?.value || "";
-    const nextNamespace = namespace || "default";
-    form.resetFields();
-    form.setFieldsValue({
-      clusterId: nextClusterId,
-      namespace: nextNamespace,
-      entries: [{ key: "", value: "" }],
-      labelEntries: [{ key: "", value: "" }],
-    });
-    setCreateMode("form");
-    setCreateYaml("");
-    setCreateYamlClusterId(nextClusterId);
-    setCreateYamlNamespace(nextNamespace);
-    setModalOpen(true);
-  };
-
   const handleOpenEdit = async (row: ConfigResourceItem) => {
     if (!accessToken) {
       return;
@@ -555,7 +537,7 @@ export default function ConfigMapsPage() {
           <div className="workload-workbench__table-zone">
             <ResourceTable<ConfigResourceItem>
               queryState={listQuery}
-              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建ConfigMap" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" title="使用 YAML 创建ConfigMap" /></>}
+              toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建ConfigMap" editorKind="ConfigMap" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="ConfigMap" editorMode="yaml" title="使用 YAML 创建ConfigMap" /></>}
               bordered
               tableKey="configs.configmaps"
               rowKey="id"

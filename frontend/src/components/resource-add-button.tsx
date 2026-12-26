@@ -45,7 +45,7 @@ export function ResourceAddButton({
   const openEditor = useResourceEditorNavigation();
   const { role } = useAuth();
   const resourceType = resourceTypeForPath(pathname);
-  const canUseEditor = !legacyCreate && !pathname.startsWith('/users/') && (editorKind || resourceType);
+  const canUseEditor = !legacyCreate && Boolean(editorKind || (!pathname.startsWith('/users/') && resourceType));
   const canWrite = ['admin', 'platform-admin', 'operator', 'cluster-operator'].includes(role.trim().toLowerCase());
   const rawTooltipTitle =
     typeof props.title === "string" && props.title.trim().length > 0

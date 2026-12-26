@@ -2,7 +2,7 @@
 
 KubeNova 是一套面向 Kubernetes 的集群运维控制台。它把集群接入、资源管理、资源拓扑、可观测性、访问控制和 AI 运维助手收敛到一个 Web 界面，可直接在浏览器中完成日常巡检与操作。
 
-当前版本：**v1.2**
+当前版本：**v1.3**
 
 更新管理支持在 `/settings/update` 原位检查版本、配置升级目标、运行预检和提交升级；页面或操作记录加载失败时提供重试入口。选择版本后，说明与下载资产始终对应同一版本；新版本系列 `v1.2` 不会被误判为旧版本编号迁移。预检绑定正式目标版本、备份目标和设置指纹，过期或设置变化后必须重新运行；Worker 接单后会再次核对设置指纹，防止排队期间设置变化；Kubernetes 数据库唯一活动槽限制同时只能有一个预检、升级或回滚任务。若升级迁移前检测到多个历史活动任务，数据库迁移会 fail-closed 并要求先处理队列；新的预检无法排队时会持久使旧预检失效。Kubernetes 预检由专用控制器执行真实备份、临时库恢复、目标迁移、旧版兼容检查和清理；通过后方可提交升级。成功任务会保存升级前的三个不可变镜像摘要，可在更新页提交一键镜像回滚；数据库不会随镜像回滚。
 
@@ -219,12 +219,12 @@ Compose 自动接入流程覆盖 **Linux + Docker Compose + systemd**；原生�
 
 ```bash
 # Docker Compose：同一个 tag 更新 frontend、control-api、runtime-gateway
-bash scripts/compose-release.sh up --tag v1.2
+bash scripts/compose-release.sh up --tag v1.3
 # 二进制 systemd：将校验后的发布包放入独立版本目录，安装三个服务单元后切换
-sudo bash scripts/service.sh prod switch v1.2
+sudo bash scripts/service.sh prod switch v1.3
 ```
 
-镜像位于 `ghcr.io/feize666/kubenova-{frontend,control-api,runtime-gateway}:v1.2`。如果 GHCR 包首次创建为私有，部署主机需 `docker login ghcr.io`，或由仓库管理员将三个包设置为公开。不要沿用旧的 `feize1995` 镜像地址。
+镜像位于 `ghcr.io/feize666/kubenova-{frontend,control-api,runtime-gateway}:v1.3`。如果 GHCR 包首次创建为私有，部署主机需 `docker login ghcr.io`，或由仓库管理员将三个包设置为公开。不要沿用旧的 `feize1995` 镜像地址。
 
 systemd 切换会同时重启前端、API、网关并检查健康；失败返回非零且尝试恢复旧版本指针。它不自动撤销数据库迁移，也不承诺秒级恢复。完整步骤与旧平铺目录迁移见 [升级与回滚](deploy/docs/upgrade-rollback.md)。
 
@@ -290,12 +290,13 @@ cd frontend && YAML_EDITOR_BROWSER_CHANNEL=chromium node --test src/components/r
 
 | 版本 | 主要内容 |
 | --- | --- |
+| v1.3（当前） | 全站 Kubernetes 资源创建与编辑统一为表单/YAML 双入口；补齐工作负载、网络、存储、Gateway API 与原生 RBAC 表单和真实资源编辑入口；增加 Secret、Key/Value、资源量、LimitRange 与 ResourceQuota 联动校验；保留未知后端字段并强化 dry-run、移动端及浏览器回归验证 |
 | v1.2 | 在线升级执行器与任务恢复、资源表格与编辑体验增强、拓扑聚合和自适应布局、AI 操作授权与确认流程；预检任务测试夹具按运行时有效期生成，持续验证过期任务 fail-closed；发布门禁包含拓扑、筛选、列表和日志浏览器回归验证，筛选与列表浏览器等待上限为 30 秒，浏览器失败附带断言诊断，并在 Compose 启动失败时输出脱敏容器健康状态 |
 | v1.8 | 资源拓扑按 Headlamp 全景图重构（ELK 分层布局、贝塞尔链路、列序修正、紧凑选中信息条、可进入折叠卡与逐级面包屑），Pod 日志／终端全屏工作台接入集群工作区 |
 | v1.7 | 统一筛选控件、Headlamp 风格资源详情页、AI 助手与实时工作台 |
 | v1.6 | 企业控制台版本，统一 UI、OIDC 与细粒度授权 |
 | v1.5 | 可观测性与运行时工作台完善 |
 | v1.4 | 资源操作基线 |
-| v1.3 | 资源详情与拓扑能力增强 |
+| 历史里程碑 | 资源详情与拓扑能力增强 |
 | v1.2 | 品牌图标与界面一致性 |
 | v1.1 | 拓扑与运维能力刷新 |

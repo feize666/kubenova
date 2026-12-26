@@ -623,24 +623,6 @@ export default function GatewayApiPage() {
   });
   const selectedGatewayKind = normalizeGatewayKindKey(kind);
 
-  const handleOpenCreate = () => {
-    if (!clusterId) {
-      void message.error("请先选择集群后再新增资源");
-      return;
-    }
-    setEditingRow(null);
-    setEditingSpec({});
-    createForm.resetFields();
-    createForm.setFieldsValue({
-      namespace: kindMeta.namespaced ? namespace || "default" : "",
-    });
-    setCreateMode(isStructuredGatewayKind(kind) ? "form" : "yaml");
-    setCreateYaml("");
-    setCreateYamlClusterId(clusterId);
-    setCreateYamlNamespace(kindMeta.namespaced ? namespace || "default" : "");
-    setCreateOpen(true);
-  };
-
   const handleOpenEdit = (row: GatewayRow) => {
     if (!isStructuredGatewayKind(kind)) {
       void message.info(`${kindMeta.title} 请使用 YAML 编辑`);

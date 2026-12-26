@@ -41,7 +41,7 @@ import {
   type CreateNetworkResourcePayload,
   type NetworkResource,
 } from "@/lib/api/network";
-import { applyResourceYaml, type ResourceDetailRequest, type ResourceIdentity } from "@/lib/api/resources";
+import { applyResourceYaml, type ResourceIdentity } from "@/lib/api/resources";
 import { getClusters } from "@/lib/api/clusters";
 import { createTablePreferencesClient } from "@/lib/api/table-preferences";
 import { getClusterDisplayName } from "@/lib/cluster-display-name";
@@ -436,25 +436,6 @@ export default function ServicesPage() {
     },
   });
 
-  const handleOpenCreate = useCallback(() => {
-    setEditingItem(null);
-    form.resetFields();
-    const nextClusterId = clusterId || clusterOptions[0]?.value || "";
-    const nextNamespace = namespace || "default";
-    form.setFieldsValue({
-      clusterId: nextClusterId,
-      namespace: nextNamespace,
-      type: "ClusterIP",
-      portsText: "http:80/80/TCP",
-      sessionAffinity: "None",
-    });
-    setCreateMode("form");
-    setCreateYaml("");
-    setCreateYamlClusterId(nextClusterId);
-    setCreateYamlNamespace(nextNamespace);
-    setModalOpen(true);
-  }, [clusterId, clusterOptions, form, namespace]);
-
   const handleOpenEdit = useCallback((item: NetworkResource) => {
     setEditingItem(item);
     form.setFieldsValue({
@@ -736,7 +717,7 @@ export default function ServicesPage() {
                 filters={tableFilters}
                 onFiltersChange={handleFiltersChange}
                 toolbarExtra={scopeFilterControl}
-                toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建Service" /><ResourceAddButton compact={false} label="YAML 创建" editorMode="yaml" title="使用 YAML 创建Service" /></>}
+                toolbarPrimary={<><ResourceAddButton compact={false} label="创建" title="创建Service" editorKind="Service" /><ResourceAddButton compact={false} label="YAML 创建" editorKind="Service" editorMode="yaml" title="使用 YAML 创建Service" /></>}
                 sort={sortState}
                 dataSource={tableData}
                 bordered
