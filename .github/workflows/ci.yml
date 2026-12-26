@@ -115,7 +115,13 @@ jobs:
           YAML_EDITOR_BROWSER_CHANNEL=chromium node --test src/components/resource-editor/editor-create-drafts-browser.test.mjs
           YAML_EDITOR_BROWSER_CHANNEL=chromium node --test src/components/resource-editor/editor-schema-read.browser.test.mjs
           RESOURCE_BROWSER_CHANNEL=chromium node --test src/app/workloads/pod-batch-access.test.mjs
-          if ! RESOURCE_BROWSER_CHANNEL=chromium node --test src/components/runtime-workbench/logs-workbench.test.mjs > "$RUNNER_TEMP/logs-workbench-test.log" 2>&1; then
+          # Keep every assertion while resetting Chromium after the history-heavy
+          # cases. Reusable release runners otherwise terminate the accumulated
+          # browser process before the second half of this suite can report.
+          if ! {
+            RESOURCE_BROWSER_CHANNEL=chromium node --test --test-name-pattern='^(logs .* respects|switching log containers|revoked cluster names|bounded live history|retained downloadable history|wrapped and formatted retained|format replay keeps|clearing while bounded)' src/components/runtime-workbench/logs-workbench.test.mjs
+            RESOURCE_BROWSER_CHANNEL=chromium node --test --test-name-pattern='^(format replay preserves|JSON formatting|hidden severity|history reading|search keeps|clear removes|local formatting|real socket|light and dark workbench)' src/components/runtime-workbench/logs-workbench.test.mjs
+          } > "$RUNNER_TEMP/logs-workbench-test.log" 2>&1; then
             node --input-type=module -e 'import{readFileSync}from"node:fs";const lines=readFileSync(process.argv[1],"utf8").trim().split(/\r?\n/).slice(-80);for(const line of lines)console.log(`::error title=Logs browser regression detail::${line.replace(/%/g,"%25").replace(/\r/g,"%0D").replace(/\n/g,"%0A")}`)' "$RUNNER_TEMP/logs-workbench-test.log"
             exit 1
           fi
