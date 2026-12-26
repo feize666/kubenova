@@ -26,7 +26,11 @@ const schemaFields = {
   HTTPRoute: { hostnames: { type: 'array', title: '主机名', items: { type: 'string' } } },
   VerticalPodAutoscaler: { targetRef: { type: 'object', title: '目标资源', properties: { name: { type: 'string', title: '目标名称' }, kind: { type: 'string', title: '目标类型' }, apiVersion: { type: 'string', title: '目标版本' } } } },
 };
-const browser = await chromium.launch({ headless: true, channel: process.env.RESOURCE_BROWSER_CHANNEL || 'chrome' });
+const browser = await chromium.launch({
+  headless: true,
+  channel: process.env.RESOURCE_BROWSER_CHANNEL || 'chrome',
+  args: ['--disable-dev-shm-usage'],
+});
 let checks = 0;
 try {
   for (const theme of ['light', 'dark']) for (const width of [1440, 390]) {
@@ -63,7 +67,11 @@ try {
       return ok({ items: [], total: 0, page: 1, pageSize: 25 });
     });
     const page = await context.newPage();
-    page.setDefaultTimeout(12000);
+    // This matrix runs after the full frontend build and browser suite. A
+    // shared runner can hydrate routes more slowly without indicating a
+    // product regression, so retain a bounded but realistic loading window.
+    page.setDefaultTimeout(30000);
+    page.setDefaultNavigationTimeout(30000);
     page.on('pageerror', error => errors.push(error.message));
     try {
       for (const [path, kind] of selected) for (const mode of ['form', 'yaml']) {
