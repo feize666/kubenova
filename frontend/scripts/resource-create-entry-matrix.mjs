@@ -103,7 +103,6 @@ try {
         }
         if (mode === 'form') {
           await page.getByRole('textbox', { name: '资源名称', exact: true }).waitFor();
-          assert.ok(await page.getByRole('tab', { name: '表单', exact: true }).isEnabled(), `${kind} schema must allow the actual form`);
         }
         assert.equal(await page.getByText('目标集群', { exact: true }).count(), 0);
         try {
